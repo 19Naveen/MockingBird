@@ -36,6 +36,8 @@
 Env: BRIDGE_DIR (./.llm-bridge), BRIDGE_PORT (8787), BRIDGE_TIMEOUT seconds (900),
      BRIDGE_AUTO (same as --auto), BRIDGE_PARALLEL (4, max auto commands at once),
      BRIDGE_REPLAY=1 (offline), BRIDGE_NAMESPACE (fixture version, in addition to backend identity),
+     BRIDGE_REPLAY_SCOPE (replay scope from GET /health or a cache entry),
+     BRIDGE_MIGRATE_LEGACY_DESTINATION (explicit offline fixture migration destination JSON),
      BRIDGE_CACHE (~/.local/state/mockingbird/cache, or a folder, or "off"): saved answers, replayed instantly.
 Stdlib only; optional PDF input requires Poppler (pdfinfo, pdftoppm).
 """
@@ -43,6 +45,7 @@ Stdlib only; optional PDF input requires Poppler (pdfinfo, pdftoppm).
 import json
 import os
 import re
+import secrets
 import shlex
 import shutil
 import signal
@@ -50,6 +53,7 @@ import subprocess
 import sys
 import threading
 import time
+from contextlib import nullcontext
 from pathlib import Path
 
 from .api import responses, server
@@ -115,10 +119,21 @@ def configure(args, *, default_real=False):
     parser.add_argument("--replay", action="store_true")
     parser.add_argument("--faults")
     opts = parser.parse_args(args)
+    if not store.valid_replay_scope(state.REPLAY_SCOPE):
+        parser.error("BRIDGE_REPLAY_SCOPE must be a 32-character lowercase hexadecimal scope")
     state.REAL = state.REAL or opts.real or (
         default_real and not (opts.model or opts.auto or opts.agent or state.AUTO))
     state.REPLAY = state.REPLAY or opts.replay
     state.REDACT = state.REDACT or opts.redact
+    legacy_destination = os.environ.get("BRIDGE_MIGRATE_LEGACY_DESTINATION", "")
+    state.LEGACY_DESTINATION = None
+    if legacy_destination:
+        if not state.REPLAY or state.REAL or state.REPLAY_SCOPE:
+            parser.error("legacy migration requires stand-in --replay in the startup scope")
+        try:
+            state.LEGACY_DESTINATION = server.migration_destination(legacy_destination)
+        except (ValueError, TypeError):
+            parser.error("invalid BRIDGE_MIGRATE_LEGACY_DESTINATION")
     if state.REPLAY and (not state.CACHE or state.REDACT):
         parser.error("--replay requires an enabled cache and cannot use --redact")
     if state.REDACT:
@@ -619,8 +634,19 @@ def selftest():
     print("selftest ok")
 
 
+def delete_cached_answer(cache_dir, key):
+    lock = store.cache_lock(key) if re.fullmatch(r"[0-9a-f]{64}", key) else nullcontext()
+    with lock, state.MODE_LOCK:
+        try:
+            (cache_dir / f"{key}.json").unlink()
+        except FileNotFoundError:
+            return False
+        state.CACHE_SCOPE = secrets.token_hex(16)
+        return True
+
+
 def rotate_mode(meta):
-    """Rotate backends only between requests, keeping request and cache identity stable."""
+    """Rotate backends only between requests and start a fresh replay scope."""
     with state.MODE_LOCK:
         if state.REPLAY:
             return "Mode locked in offline replay"
@@ -634,8 +660,12 @@ def rotate_mode(meta):
         name, spec, label = options[(index + 1) % len(options)]
         if name != "real":
             label = agent.mode_label(name)
+        previous = (state.REAL, state.AUTO)
         state.REAL = name == "real"
         state.AUTO = agent.auto_cmd(spec) if spec else ""
+        if (state.REAL, state.AUTO) != previous:
+            state.CACHE_SCOPE = secrets.token_hex(16)
+            state.REPLAY_SCOPE = secrets.token_hex(16)
         meta["mode"] = label
         return f"Mode: {label}"
 
@@ -667,7 +697,6 @@ def main(argv=None):
         return 0
     if cmd == "serve":
         if project_file:
-            import secrets
             state.PROJECT_SESSION = secrets.token_hex(16)
         spec, plain = configure(args, default_real=project_file is not None)
         # Dashboard in a real terminal; plain log lines when asked, or when an agent runs us in the background.
@@ -698,7 +727,8 @@ def main(argv=None):
                     "hook": "on in this terminal" if hooked else "off here (env vars or per-venv hook)",
                 }
                 dashboard.run(state.JOURNAL, cache_dir=state.CACHE, meta=meta,
-                              switch_mode=lambda: rotate_mode(meta))
+                              switch_mode=lambda: rotate_mode(meta),
+                              delete_entry=lambda key: delete_cached_answer(state.CACHE, key))
             else:
                 srv.serve_forever()
         except KeyboardInterrupt:

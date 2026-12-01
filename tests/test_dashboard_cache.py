@@ -4,6 +4,8 @@ import tempfile
 import unittest
 from contextlib import closing
 from pathlib import Path
+from types import SimpleNamespace
+from unittest.mock import patch
 
 import _bootstrap  # noqa: F401
 from mockingbird.ui import dashboard as ui
@@ -31,6 +33,78 @@ class Window:
 
 
 class DashboardCacheTests(unittest.TestCase):
+    def test_delete_uses_same_snapshot_as_display(self):
+        with tempfile.TemporaryDirectory() as folder:
+            path = Path(folder)
+            a, b = path / ("a" * 64 + ".json"), path / ("b" * 64 + ".json")
+            a.write_text('{"text":"a"}')
+            b.write_text('{"text":"b"}')
+            entries = {entry.key: entry for entry in ui.cache_entries(path, [])}
+            snapshots = [SimpleNamespace(entries=[entries[key * 64]]) for key in ("a", "b", "a", "b", "b")]
+
+            class Board:
+                index = 0
+                stop = SimpleNamespace(set=lambda: None)
+                def refresh(self): pass
+                def run(self): pass
+                @property
+                def snapshot(self):
+                    snapshot = snapshots[min(self.index, len(snapshots) - 1)]
+                    self.index += 1
+                    return snapshot
+
+            class Keys:
+                keys = iter([ord("x")] * 5 + [ord("q")])
+                def nodelay(self, _): pass
+                def keypad(self, _): pass
+                def getch(self): return next(self.keys)
+
+            displayed, deleted = [], []
+            def draw(_, snapshot, __, ___, ____, selected, *args):
+                displayed.append(snapshot.entries[selected].key)
+            def delete(key):
+                deleted.append(key)
+                (path / (key + ".json")).unlink()
+                return True
+
+            with patch.object(ui, "Board", return_value=Board()), patch.object(ui.threading, "Thread"), \
+                    patch.object(ui.curses, "wrapper", side_effect=lambda f: f(Keys())), \
+                    patch.object(ui.curses, "curs_set"), patch.object(ui.curses, "mousemask"), \
+                    patch.object(ui.curses, "napms"), patch.object(ui, "_colours"), patch.object(ui, "draw", side_effect=draw):
+                ui.run(None, {}, page=2, cache_dir=path, delete_entry=delete)
+            self.assertEqual(deleted, ["b" * 64])
+            self.assertTrue(all(key in displayed for key in deleted))
+            self.assertTrue(a.exists())
+            self.assertFalse(b.exists())
+
+    def test_delete_confirmation_does_not_follow_reordered_snapshot(self):
+        with tempfile.TemporaryDirectory() as folder:
+            path = Path(folder)
+            a, b = path / ("a" * 64 + ".json"), path / ("b" * 64 + ".json")
+            a.write_text('{"text":"a"}')
+            b.write_text('{"text":"b"}')
+            entries = {entry.key: entry for entry in ui.cache_entries(path, [])}
+            board = SimpleNamespace(snapshot=SimpleNamespace(entries=[entries["a" * 64]]),
+                                    stop=SimpleNamespace(set=lambda: None), refresh=lambda: None, run=lambda: None)
+
+            class Keys:
+                n = 0
+                def nodelay(self, _): pass
+                def keypad(self, _): pass
+                def getch(self):
+                    self.n += 1
+                    if self.n == 1:
+                        board.snapshot.entries = [entries["b" * 64], entries["a" * 64]]
+                    return ord("x") if self.n < 3 else ord("q")
+
+            with patch.object(ui, "Board", return_value=board), patch.object(ui.threading, "Thread"), \
+                    patch.object(ui.curses, "wrapper", side_effect=lambda f: f(Keys())), \
+                    patch.object(ui.curses, "curs_set"), patch.object(ui.curses, "mousemask"), \
+                    patch.object(ui.curses, "napms"), patch.object(ui, "_colours"), patch.object(ui, "draw"):
+                ui.run(None, {}, page=2, cache_dir=path)
+            self.assertTrue(a.exists())
+            self.assertTrue(b.exists())
+
     def test_cache_answerer_comes_from_saved_backend_not_requested_model(self):
         requested = "gpt-6.1-sol"
         with tempfile.TemporaryDirectory() as folder:

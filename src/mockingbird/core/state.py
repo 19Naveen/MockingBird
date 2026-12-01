@@ -8,6 +8,7 @@ every caller see the change.
 from __future__ import annotations
 
 import os
+import secrets
 import threading
 from pathlib import Path
 
@@ -51,9 +52,12 @@ CACHE = None if _cache.lower() == "off" else Path(_cache).resolve()
 REDACT = os.environ.get("BRIDGE_REDACT") == "1"
 REPLAY = os.environ.get("BRIDGE_REPLAY") == "1"
 NAMESPACE = os.environ.get("BRIDGE_NAMESPACE", "")
+REPLAY_SCOPE = os.environ.get("BRIDGE_REPLAY_SCOPE", "")
+LEGACY_DESTINATION = None
 FAULTS = []
 FAULT_LOCK = threading.Lock()
 MODE_LOCK = threading.Lock()
 ACTIVE_REQUESTS = 0
+CACHE_SCOPE = secrets.token_hex(16)
 # The coding agent (claude, codex or opencode) that answers when serve has no --model. Set by install and `mockingbird agent`.
 AGENT_PREF = dashboard.DEFAULT_DB.parent / "agent"

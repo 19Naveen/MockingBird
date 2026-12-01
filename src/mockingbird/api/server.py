@@ -6,6 +6,7 @@ import re
 import time
 import uuid
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from urllib.parse import parse_qs, urlsplit
 
 from ..core import answers, log, state, store
 from ..media import attachments
@@ -17,6 +18,9 @@ UPSTREAM_DEFAULT = {"anthropic": "https://api.anthropic.com", "openai": "https:/
 # Keys are forwarded only to the providers themselves (or to an upstream you name explicitly).
 ALLOWED_UPSTREAM = re.compile(r"https://(api\.anthropic\.com|api\.openai\.com|(?:[A-Za-z0-9-]+\.)+(?:openai|services\.ai|models\.ai|inference\.ai)\.azure\.com)"
                               r"(:\d+)?")
+NATIVE_UPSTREAM = re.compile(
+    r"https://(?:generativelanguage\.googleapis\.com|(?:[a-z0-9-]+[-.])?aiplatform\.googleapis\.com|"
+    r"bedrock-runtime(?:-fips)?\.[a-z0-9-]+\.amazonaws\.com(?:\.cn)?)(?::\d+)?", re.I)
 # Hop-by-hop and local-only headers; everything else (x-api-key, authorization, anthropic-version...) is forwarded.
 DROP_HEADERS = {"host", "content-length", "connection", "keep-alive", "transfer-encoding", "te", "upgrade",
                 "proxy-connection", "accept-encoding", "x-mockingbird-upstream"}
@@ -37,6 +41,65 @@ def upstream_for(api, headers):
     if hinted:
         return hinted if ALLOWED_UPSTREAM.fullmatch(hinted) else None
     return UPSTREAM_DEFAULT[api]
+
+
+def standin_destination(api, headers, path):
+    """Return the non-secret route identity without changing the normalized request."""
+    hinted = headers.get("x-mockingbird-upstream") or ""
+    if api in PROVIDERS:
+        if hinted and not NATIVE_UPSTREAM.fullmatch(hinted.rstrip("/")):
+            raise ValueError("invalid upstream")
+        base = hinted
+    elif state.PROJECT_SESSION:
+        if hinted and not ALLOWED_UPSTREAM.fullmatch(hinted.rstrip("/")):
+            raise ValueError("invalid upstream")
+        base = hinted or UPSTREAM_DEFAULT["openai" if api == "openai_responses" else api]
+    else:
+        base = upstream_for("openai" if api == "openai_responses" else api, headers)
+    if base:
+        parts = urlsplit(base)
+        if parts.scheme not in ("http", "https") or not parts.hostname:
+            raise ValueError("invalid upstream")
+        origin = (parts.scheme.lower(), parts.hostname.lower(), parts.port, parts.path.rstrip("/"))
+    elif hinted:
+        raise ValueError("invalid upstream")
+    else:
+        origin = None
+    route = urlsplit(path)
+    route_path = route.path.rstrip("/")
+    if api == "bedrock":
+        route_path = route_path.removesuffix("-stream")
+    elif api == "google":
+        route_path = route_path.replace(":streamGenerateContent", ":generateContent")
+    version = parse_qs(route.query).get("api-version", [""])[0]
+    if not re.fullmatch(r"[A-Za-z0-9._-]*", version):
+        version = ""
+    return (origin, route_path, version)
+
+
+def migration_destination(value):
+    data = json.loads(value)
+    if not isinstance(data, dict) or set(data) != {"origin", "path", "api_version"}:
+        raise ValueError("expected origin, path and api_version")
+    base, path, version = data["origin"], data["path"], data["api_version"]
+    if not (base is None or isinstance(base, str)) or not all(isinstance(value, str) for value in (path, version)):
+        raise ValueError("invalid destination fields")
+    origin = None
+    if base is not None:
+        parts = urlsplit(base)
+        if (parts.scheme not in ("http", "https") or not parts.hostname or parts.username is not None or
+                parts.password is not None or parts.query or parts.fragment):
+            raise ValueError("invalid destination origin")
+        origin = (parts.scheme.lower(), parts.hostname.lower(), parts.port, parts.path.rstrip("/"))
+    route = urlsplit(path)
+    if (not path.startswith("/") or route.netloc or route.path != path or route.query or route.fragment or
+            path != path.rstrip("/") or not re.fullmatch(r"[A-Za-z0-9._-]*", version)):
+        raise ValueError("invalid destination route")
+    if path.endswith("/converse-stream"):
+        path = path.removesuffix("-stream")
+    elif path.endswith(":streamGenerateContent"):
+        path = path.replace(":streamGenerateContent", ":generateContent")
+    return (origin, path, version)
 
 
 def forward(base, path, raw, headers):
@@ -96,7 +159,8 @@ class Shim(BaseHTTPRequestHandler):
 
     def do_GET(self):
         if self.path.startswith("/health"):
-            payload = {"ok": True}
+            with state.MODE_LOCK:
+                payload = {"ok": True, "cache_scope": state.CACHE_SCOPE, "replay_scope": state.REPLAY_SCOPE}
             if state.PROJECT_SESSION:
                 payload["project_session"] = state.PROJECT_SESSION
             self._send(200, payload)
@@ -151,7 +215,8 @@ class Shim(BaseHTTPRequestHandler):
             cf.parent.mkdir(parents=True, exist_ok=True)
             (cf.parent / ".gitignore").write_text("*\n")
             store.write(cf, {"meta": {"saved": time.time(), "model": model, "api": api, "project": state.PROJECT,
-                                      "asked": store.asked_text(req), "label": http_label(ctype, text), "via": base},
+                                      "asked": store.asked_text(req), "label": http_label(ctype, text), "via": base,
+                                      **({"replay_scope": state.REPLAY_SCOPE} if state.REPLAY_SCOPE else {})},
                              "http": {"status": status, "content_type": ctype, "body": text}})
         log.log(f"{rid} answered by the real API ({time.time() - t0:.1f}s)")
         self._record(rid, model, api, "LIVE", t0, http_label(ctype, text),
@@ -209,7 +274,11 @@ class Shim(BaseHTTPRequestHandler):
                 return self._error(api, 400, f"bridge: invalid {api} request: {e}")
         rid = f"{time.time_ns()}-{uuid.uuid4().hex[:6]}"  # sortable, so `next` serves oldest first
         model = str(req.get("model", "(no model)"))
-        self.key = store.request_key(req, api)
+        try:
+            destination = standin_destination(api, self.headers, self.path) if not state.REAL else None
+        except ValueError:
+            return self._error(api, 400, "bridge: invalid upstream")
+        self.key = store.request_key(req, api, destination)
         if state.JOURNAL:
             state.JOURNAL.start(rid, "[redacted]" if state.REDACT else model, api)
         log.log(f"{rid} received ({api}, model={model}, stream={bool(req.get('stream'))})")
@@ -226,7 +295,7 @@ class Shim(BaseHTTPRequestHandler):
             return self._record(rid, model, api, "ERROR", t0, "scripted failure", status)
         if state.REAL:
             return self._real("openai" if api == "openai_responses" else api, raw, req, rid, model, t0)
-        ans, source = answers.get_answer(api, path, req, rid)
+        ans, source = answers.get_answer(api, path, req, rid, destination)
         if ans is None:
             status, msg = 504, f"bridge: no subagent answer within {state.TIMEOUT:.0f}s"
         elif "error" in ans:
@@ -264,6 +333,8 @@ class Shim(BaseHTTPRequestHandler):
 
 def serve(port=None):
     port = state.PORT if port is None else port
+    if not store.valid_replay_scope(state.REPLAY_SCOPE):
+        raise ValueError("BRIDGE_REPLAY_SCOPE must be a 32-character lowercase hexadecimal scope")
     if state.REPLAY and (not state.CACHE or state.REDACT):
         raise ValueError("offline replay requires an enabled cache and cannot use --redact")
     store.dirs()

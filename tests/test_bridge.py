@@ -1,4 +1,5 @@
 import concurrent.futures
+import hashlib
 import importlib.util
 import io
 import json
@@ -10,6 +11,7 @@ import tempfile
 import threading
 import time
 import unittest
+from types import SimpleNamespace
 from unittest.mock import patch
 import urllib.request, urllib.error
 import shlex
@@ -36,7 +38,7 @@ class BridgeTests(unittest.TestCase):
         self.addCleanup(self.tmp.cleanup)
         self.root = Path(self.tmp.name)
         settings = dict(DIR=self.root, CACHE=self.root / "cache", AUTO="fake", REAL=False,
-                        REDACT=False, REPLAY=False, NAMESPACE="", FAULTS=[], QUIET=True, JOURNAL=None)
+                        REDACT=False, REPLAY=False, REPLAY_SCOPE="", NAMESPACE="", FAULTS=[], QUIET=True, JOURNAL=None)
         self.settings = patch.multiple(state, **settings)
         self.settings.start()
         self.addCleanup(self.settings.stop)
@@ -64,6 +66,15 @@ class BridgeTests(unittest.TestCase):
         with urllib.request.urlopen(request, timeout=10) as response:
             return json.load(response)
 
+    def wait_for_idle(self):
+        deadline = time.monotonic() + 5
+        while time.monotonic() < deadline:
+            with state.MODE_LOCK:
+                if not state.ACTIVE_REQUESTS:
+                    return
+            time.sleep(0.001)
+        self.fail("server did not finish handling the request")
+
     def test_parser_handles_prose_fences_and_extra_braces(self):
         for text in ('prose {broken} ```json\n{"text":"nested {braces}"}\n``` extra {tail}',
                      '{"text":"hello"} and {"extra":true}'):
@@ -89,16 +100,237 @@ class BridgeTests(unittest.TestCase):
             time.sleep(0.1)
             return {"text": "same answer"}
         with patch.object(agent, "run_auto", side_effect=generate) as auto:
-            replies = self.parallel(lambda i: answers.get_answer("anthropic", "/v1/messages", self.req, str(i)))
+            replies = self.parallel(lambda i: answers.get_answer("anthropic", "/v1/messages", self.req, str(i), None))
         self.assertEqual(auto.call_count, 1)
         self.assertEqual([s for _, s in replies].count("FRESH"), 1)
         self.assertTrue(all(a == {"text": "same answer"} for a, _ in replies))
         self.assertEqual(len(list(state.CACHE.glob("*.json"))), 1)
 
+    def test_health_cache_scope_changes_only_on_successful_mode_switch(self):
+        url = self.server()
+
+        def scope():
+            with urllib.request.urlopen(url + "/health", timeout=5) as response:
+                return json.load(response)["cache_scope"]
+
+        with patch.object(state, "REAL", True), patch.object(state, "AUTO", ""), patch.object(
+                agent, "installed_agents", return_value=[("codex", "codex", "Codex")]):
+            initial = scope()
+            replay_scope = state.REPLAY_SCOPE
+            self.assertTrue(initial)
+            self.assertEqual(scope(), initial)
+            with patch.object(state, "ACTIVE_REQUESTS", 1):
+                cli.rotate_mode({})
+            self.assertEqual(scope(), initial)
+            self.assertEqual(state.REPLAY_SCOPE, replay_scope)
+            with patch.object(state, "REPLAY", True):
+                cli.rotate_mode({})
+            self.assertEqual(scope(), initial)
+            self.assertEqual(state.REPLAY_SCOPE, replay_scope)
+            cli.rotate_mode({})
+            second = scope()
+            self.assertNotEqual(second, initial)
+            self.assertEqual(scope(), second)
+            cli.rotate_mode({})
+            self.assertNotIn(scope(), (initial, second))
+
+    def test_health_cache_scope_is_unique_to_process(self):
+        url = self.server()
+        with urllib.request.urlopen(url + "/health", timeout=5) as response:
+            current = json.load(response)["cache_scope"]
+        env = {**os.environ, "PYTHONPATH": str(ROOT / "src")}
+        code = "from mockingbird.core import state; print(state.CACHE_SCOPE)"
+        other = subprocess.check_output([sys.executable, "-c", code], env=env, text=True).strip()
+        self.assertNotEqual(current, other)
+
+    def test_health_cache_scope_does_not_change_when_no_other_mode_exists(self):
+        url = self.server()
+        with urllib.request.urlopen(url + "/health", timeout=5) as response:
+            before = json.load(response)["cache_scope"]
+        with patch.object(state, "REAL", True), patch.object(state, "AUTO", ""), patch.object(
+                agent, "installed_agents", return_value=[]):
+            replay_scope = state.REPLAY_SCOPE
+            cli.rotate_mode({})
+            self.assertEqual(state.REPLAY_SCOPE, replay_scope)
+        with urllib.request.urlopen(url + "/health", timeout=5) as response:
+            self.assertEqual(json.load(response)["cache_scope"], before)
+
+    def test_dashboard_delete_changes_health_scope_and_only_deleted_request_is_fresh(self):
+        state.REPLAY_SCOPE = "a" * 32
+        url = self.server()
+        other = {**self.req, "messages": [{"role": "user", "content": "other"}]}
+        with patch.object(agent, "run_auto", side_effect=[
+                {"text": "old"}, {"text": "other"}, {"text": "new"}]) as auto:
+            self.assertEqual(self.post(url, self.req)["content"][0]["text"], "old")
+            self.assertEqual(self.post(url, other)["content"][0]["text"], "other")
+            self.wait_for_idle()
+            with urllib.request.urlopen(url + "/health", timeout=5) as response:
+                before = json.load(response)
+            entries = dashboard.cache_entries(state.CACHE, [])
+            entry = next(e for e in entries if e.asked == "private prompt")
+            board = SimpleNamespace(snapshot=SimpleNamespace(entries=[entry]),
+                                    stop=SimpleNamespace(set=lambda: None), refresh=lambda: None, run=lambda: None)
+
+            class Keys:
+                keys = iter((ord("x"), ord("x"), ord("q")))
+                def nodelay(self, _): pass
+                def keypad(self, _): pass
+                def getch(self): return next(self.keys)
+
+            with patch.object(dashboard, "Board", return_value=board), patch.object(dashboard.threading, "Thread"), \
+                    patch.object(dashboard.curses, "wrapper", side_effect=lambda f: f(Keys())), \
+                    patch.object(dashboard.curses, "curs_set"), patch.object(dashboard.curses, "mousemask"), \
+                    patch.object(dashboard.curses, "napms"), patch.object(dashboard, "_colours"), patch.object(dashboard, "draw"):
+                dashboard.run(None, {}, page=2, cache_dir=state.CACHE,
+                              delete_entry=lambda key: cli.delete_cached_answer(state.CACHE, key))
+            with urllib.request.urlopen(url + "/health", timeout=5) as response:
+                after = json.load(response)
+            self.assertNotEqual(before["cache_scope"], after["cache_scope"])
+            self.assertEqual(before["replay_scope"], after["replay_scope"])
+            self.assertEqual(self.post(url, other)["content"][0]["text"], "other")
+            self.assertEqual(self.post(url, self.req)["content"][0]["text"], "new")
+            self.assertEqual(self.post(url, self.req)["content"][0]["text"], "new")
+            self.assertEqual(auto.call_count, 3)
+
+    def test_dashboard_delete_does_not_change_scope_on_missing_or_failed_file(self):
+        state.REPLAY_SCOPE = "a" * 32
+        initial = (state.CACHE_SCOPE, state.REPLAY_SCOPE)
+        self.assertFalse(cli.delete_cached_answer(self.root, "a" * 64))
+        self.assertEqual((state.CACHE_SCOPE, state.REPLAY_SCOPE), initial)
+        with patch.object(Path, "unlink", side_effect=PermissionError), self.assertRaises(PermissionError):
+            cli.delete_cached_answer(self.root, "a" * 64)
+        self.assertEqual((state.CACHE_SCOPE, state.REPLAY_SCOPE), initial)
+
+    def test_switching_back_generates_fresh_once_and_switched_scope_replays_offline(self):
+        state.AUTO = agent.auto_cmd("codex")
+        options = [("codex", "codex", "Codex"), ("claude", "sonnet", "Claude")]
+        url = self.server()
+
+        def health():
+            with urllib.request.urlopen(url + "/health", timeout=5) as response:
+                return json.load(response)
+
+        def text():
+            response = self.post(url, self.req)["content"][0]["text"]
+            self.wait_for_idle()
+            return response
+
+        with patch.object(agent, "installed_agents", return_value=options), patch.object(
+                agent, "run_auto", side_effect=[{"text": "A1"}, {"text": "B"}, {"text": "A2"}]) as auto:
+            self.assertEqual(text(), "A1")
+            self.assertEqual(text(), "A1")
+            original = {path: path.read_bytes() for path in state.CACHE.glob("*.json")}
+            cli.rotate_mode({})
+            scope_b = health().get("replay_scope")
+            self.assertEqual(text(), "B")
+            self.assertEqual(text(), "B")
+            cli.rotate_mode({})
+            cli.rotate_mode({})
+            scope_a2 = health().get("replay_scope")
+            self.assertEqual(text(), "A2")
+            self.assertEqual(text(), "A2")
+            self.assertTrue(scope_b)
+            self.assertTrue(scope_a2)
+            self.assertNotEqual(scope_b, scope_a2)
+            self.assertEqual(auto.call_count, 3)
+            recorded_files = set(state.CACHE.glob("*.json"))
+            self.assertEqual(len(recorded_files), 3)
+            with patch.object(state, "REPLAY", True), patch.object(state, "REPLAY_SCOPE", scope_b), patch.object(
+                    state, "AUTO", agent.auto_cmd("sonnet")):
+                self.assertEqual(text(), "B")
+            with patch.object(state, "REPLAY", True), patch.object(state, "REPLAY_SCOPE", scope_a2):
+                self.assertEqual(text(), "A2")
+            self.assertEqual(set(state.CACHE.glob("*.json")), recorded_files)
+            self.assertEqual({path: path.read_bytes() for path in original}, original)
+            saved_scopes = {json.loads(path.read_text())["meta"].get("replay_scope") for path in recorded_files}
+            self.assertEqual(saved_scopes, {None, scope_b, scope_a2})
+
+        env = {k: v for k, v in os.environ.items() if not k.startswith("BRIDGE_")}
+        env.update(PYTHONPATH=str(ROOT / "src"), BRIDGE_CACHE=str(state.CACHE),
+                   BRIDGE_DIR=str(self.root / "child-queue"), BRIDGE_REPLAY_SCOPE=scope_b)
+        code = """
+import json, threading, urllib.request
+from mockingbird import cli
+from mockingbird.api import server
+from mockingbird.core import state
+state.QUIET = True
+cli.configure(["--replay", "--model", "sonnet"])
+srv = server.serve(0)
+threading.Thread(target=srv.serve_forever, daemon=True).start()
+req = urllib.request.Request("http://127.0.0.1:%%d/v1/messages" %% srv.server_port,
+                             json.dumps(%r).encode(), {"Content-Type":"application/json"})
+with urllib.request.urlopen(req, timeout=5) as response:
+    print(json.load(response)["content"][0]["text"])
+srv.shutdown()
+srv.server_close()
+""" % self.req
+        replay = subprocess.run([sys.executable, "-c", code], env=env, capture_output=True, text=True, timeout=10)
+        self.assertEqual(replay.returncode, 0, replay.stderr)
+        self.assertEqual(replay.stdout.strip(), "B")
+
+    def test_real_switch_gets_fresh_entry_and_switched_scope_replays_offline(self):
+        state.REAL, state.AUTO = True, ""
+        options = [("codex", "codex", "Codex")]
+        url = self.server()
+
+        def text():
+            response = self.post(url, self.req)["content"][0]["text"]
+            self.wait_for_idle()
+            return response
+
+        replies = [
+            (200, "application/json", b'{"content":[{"type":"text","text":"real-one"}]}'),
+            (200, "application/json", b'{"content":[{"type":"text","text":"real-two"}]}'),
+        ]
+        with patch.object(agent, "installed_agents", return_value=options), patch.object(
+                server, "forward", side_effect=replies) as forward:
+            self.assertEqual(text(), "real-one")
+            self.assertEqual(text(), "real-one")
+            cli.rotate_mode({})
+            cli.rotate_mode({})
+            self.assertEqual(text(), "real-two")
+            self.assertEqual(text(), "real-two")
+            self.assertEqual(forward.call_count, 2)
+            self.assertTrue(state.REPLAY_SCOPE)
+            scope = state.REPLAY_SCOPE
+            state.REPLAY = True
+            self.assertEqual(text(), "real-two")
+            self.assertEqual(forward.call_count, 2)
+            self.assertEqual(scope, state.REPLAY_SCOPE)
+
+    def test_startup_scope_replays_preexisting_standin_and_real_fixtures(self):
+        destination = (("https", "api.anthropic.com", None, ""), "/v1/messages", "")
+        req_json = json.dumps(self.req, sort_keys=True)
+        standin_identity = json.dumps(["anthropic", "fake", "", destination, req_json])
+        standin_key = hashlib.sha256(standin_identity.encode()).hexdigest()
+        salt = "|live|https://api.anthropic.com|/v1/messages||stream=False"
+        real_key = hashlib.sha256((req_json + salt).encode()).hexdigest()
+        state.CACHE.mkdir()
+        standin_file = state.CACHE / (standin_key + ".json")
+        real_file = state.CACHE / (real_key + ".json")
+        standin_data = '{"meta":{},"answer":{"text":"standin fixture"}}'
+        real_data = '{"http":{"status":200,"content_type":"application/json","body":"{\\"content\\":[{\\"text\\":\\"real fixture\\"}]}"}}'
+        standin_file.write_text(standin_data)
+        real_file.write_text(real_data)
+        state.REPLAY = True
+        url = self.server()
+        with patch.object(agent, "run_auto", side_effect=AssertionError("offline")), patch.object(
+                server, "forward", side_effect=AssertionError("offline")):
+            self.assertEqual(self.post(url, self.req)["content"][0]["text"], "standin fixture")
+            state.REAL = True
+            self.assertEqual(self.post(url, self.req)["content"][0]["text"], "real fixture")
+        self.assertEqual(standin_file.read_text(), standin_data)
+        self.assertEqual(real_file.read_text(), real_data)
+
+    def test_replay_scope_config_rejects_credentials_or_invalid_values(self):
+        for value in ("api-key-secret", "A" * 32, "0" * 31, "0" * 33):
+            with self.subTest(value=value), patch.object(state, "REPLAY_SCOPE", value), self.assertRaises(SystemExit):
+                cli.configure(["--replay"])
+
     def test_failed_generation_is_not_cached(self):
         with patch.object(agent, "run_auto", return_value={"error": "failed"}) as auto:
             for i in range(2):
-                answers.get_answer("anthropic", "/v1/messages", self.req, str(i))
+                answers.get_answer("anthropic", "/v1/messages", self.req, str(i), None)
         self.assertEqual(auto.call_count, 2)
         self.assertFalse(state.CACHE.exists())
 
@@ -109,7 +341,7 @@ class BridgeTests(unittest.TestCase):
         with patch.object(state, "REDACT", True), patch.object(agent, "run_auto", return_value={"text": "new"}) as auto:
             self.assertIsNone(store.cache_file(self.req))
             for i in range(2):
-                self.assertEqual(answers.get_answer("anthropic", "/v1/messages", self.req, str(i))[0], {"text": "new"})
+                self.assertEqual(answers.get_answer("anthropic", "/v1/messages", self.req, str(i), None)[0], {"text": "new"})
         self.assertEqual(auto.call_count, 2)
         self.assertEqual(list(state.CACHE.iterdir()), before)
 
@@ -264,12 +496,12 @@ class BridgeTests(unittest.TestCase):
 
     def test_offline_replay_hit_and_miss_never_generate(self):
         with patch.object(agent, "run_auto", return_value={"text": "saved"}):
-            answers.get_answer("anthropic", "/v1/messages", self.req, "record")
+            answers.get_answer("anthropic", "/v1/messages", self.req, "record", None)
         state.REPLAY = True
         with patch.object(agent, "run_auto", side_effect=AssertionError("must be offline")), patch.object(
                 agent, "wait_for_agent", side_effect=AssertionError("must be offline")):
-            self.assertEqual(answers.get_answer("anthropic", "/v1/messages", self.req, "hit"), ({"text": "saved"}, "CACHE"))
-            miss, _ = answers.get_answer("anthropic", "/v1/messages", {**self.req, "max_tokens": 9}, "miss")
+            self.assertEqual(answers.get_answer("anthropic", "/v1/messages", self.req, "hit", None), ({"text": "saved"}, "CACHE"))
+            miss, _ = answers.get_answer("anthropic", "/v1/messages", {**self.req, "max_tokens": 9}, "miss", None)
         self.assertEqual(miss["status"], 409)
 
     def test_offline_real_replays_and_never_forwards_a_miss(self):

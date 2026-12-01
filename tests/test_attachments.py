@@ -164,10 +164,10 @@ class AttachmentTests(unittest.TestCase):
         state.AUTO = agent.auto_cmd("codex")
         req = self.request(self.image)
         with patch.object(agent, "run_auto", return_value={"text": "red"}):
-            answers.get_answer("anthropic", "/v1/messages", req, "record")
+            answers.get_answer("anthropic", "/v1/messages", req, "record", None)
         state.REPLAY = True
         with patch.object(attachments, "prepare", side_effect=AssertionError("must use fixture")):
-            self.assertEqual(answers.get_answer("anthropic", "/v1/messages", req, "replay"), ({"text": "red"}, "CACHE"))
+            self.assertEqual(answers.get_answer("anthropic", "/v1/messages", req, "replay", None), ({"text": "red"}, "CACHE"))
 
     def test_agent_can_inspect_images_until_answer_then_media_is_removed(self):
         store.dirs()

@@ -28,6 +28,20 @@ def write(path, obj):
         tmp.unlink(missing_ok=True)
 
 
+def write_new(path, obj):
+    tmp = path.with_name(path.name + "." + uuid.uuid4().hex + ".tmp")
+    try:
+        with open(tmp, "x", opener=lambda p, flags: os.open(p, flags, 0o600)) as f:
+            json.dump(obj, f)
+        try:
+            os.link(tmp, path)
+            return True
+        except FileExistsError:
+            return False
+    finally:
+        tmp.unlink(missing_ok=True)
+
+
 def cache_lock(key):
     return CACHE_LOCKS[int(key[:8], 16) % len(CACHE_LOCKS)]
 
@@ -36,7 +50,19 @@ def req_key(req):
     return json.dumps({k: v for k, v in req.items() if k != "stream"}, sort_keys=True)  # streamed or not, same answer
 
 
-def request_key(req, api=""):
+def valid_replay_scope(scope):
+    return not scope or (len(scope) == 32 and all(c in "0123456789abcdef" for c in scope))
+
+
+def request_key(req, api="", destination=None):
+    parts = [api, state.AUTO or "agent", state.NAMESPACE, destination, req_key(req)]
+    if state.REPLAY_SCOPE:
+        parts.append(state.REPLAY_SCOPE)
+    identity = json.dumps(parts)
+    return hashlib.sha256(identity.encode()).hexdigest()
+
+
+def legacy_request_key(req, api):
     identity = json.dumps([api, state.AUTO or "agent", state.NAMESPACE, req_key(req)])
     return hashlib.sha256(identity.encode()).hexdigest()
 
@@ -44,13 +70,15 @@ def request_key(req, api=""):
 def live_key(req, base, path=""):
     # Real answers never share keys with stand-in answers, and streamed and plain replies are stored apart.
     salt = f"|live|{base}|{path}|{state.NAMESPACE}|stream={bool(req.get('stream'))}"
+    if state.REPLAY_SCOPE:
+        salt += f"|scope|{state.REPLAY_SCOPE}"
     return hashlib.sha256((req_key(req) + salt).encode()).hexdigest()
 
 
-def cache_file(req, api=""):
+def cache_file(req, api="", destination=None):
     if not state.CACHE or state.REDACT:
         return None
-    return state.CACHE / (request_key(req, api) + ".json")
+    return state.CACHE / (request_key(req, api, destination) + ".json")
 
 
 def block_text(block):

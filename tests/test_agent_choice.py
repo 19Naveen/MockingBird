@@ -97,7 +97,8 @@ class ModeRotationTests(unittest.TestCase):
         meta = {"mode": "real API, repeats replayed"}
         with installed("claude", "codex", "opencode"), \
                 patch.object(state, "REAL", True), patch.object(state, "AUTO", ""), \
-                patch.object(state, "REPLAY", False), patch.object(state, "ACTIVE_REQUESTS", 0):
+                patch.object(state, "REPLAY", False), patch.object(state, "ACTIVE_REQUESTS", 0), \
+                patch.object(state, "CACHE_SCOPE", ""), patch.object(state, "REPLAY_SCOPE", ""):
             cli.rotate_mode(meta)
             self.assertFalse(state.REAL)
             self.assertEqual(state.AUTO, agent.auto_cmd("sonnet"))

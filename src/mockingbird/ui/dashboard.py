@@ -1215,7 +1215,7 @@ PAGE_KEYS = {ord("1"): 0, ord("l"): 0, ord("L"): 0, ord("2"): 1, ord("a"): 1, or
 
 
 def run(journal: Journal, meta: dict[str, str], page: int = 0, cache_dir: Path | None = None,
-        switch_mode=None) -> None:
+        switch_mode=None, delete_entry=None) -> None:
     """Show the dashboard until the user presses q or Ctrl+C."""
     board = Board(journal, cache_dir)
     board.refresh()
@@ -1228,18 +1228,19 @@ def run(journal: Journal, meta: dict[str, str], page: int = 0, cache_dir: Path |
         win.keypad(True)
         curses.mousemask(curses.BUTTON1_CLICKED | curses.BUTTON1_PRESSED)
         colour = _colours()
-        selected, confirm, toast, toast_until = 0, False, "", 0.0
+        selected, confirm, toast, toast_until = 0, None, "", 0.0
         while True:
-            entries = board.snapshot.entries
+            snapshot = board.snapshot
+            entries = snapshot.entries
             selected = max(0, min(selected, len(entries) - 1))
-            draw(win, board.snapshot, colour, meta, page, selected, confirm,
+            draw(win, snapshot, colour, meta, page, selected, bool(confirm),
                  toast if time.time() < toast_until else "")
             key = win.getch()
             if key == -1:
                 curses.napms(80)
                 continue
             if key != ord("x"):
-                confirm = False
+                confirm = None
             if key in (ord("q"), ord("Q")):
                 return
             if key in (ord("p"), ord("P")) and switch_mode:
@@ -1269,13 +1270,28 @@ def run(journal: Journal, meta: dict[str, str], page: int = 0, cache_dir: Path |
             elif page == 2 and key in (curses.KEY_UP, ord("k")):
                 selected -= 1
             elif page == 2 and key == ord("x") and entries and cache_dir:
-                if confirm:  # second press deletes; the next identical call is asked fresh
-                    (cache_dir / f"{entries[selected].key}.json").unlink(missing_ok=True)
+                selected_key = entries[selected].key
+                if confirm == selected_key:
+                    try:
+                        if delete_entry:
+                            deleted = delete_entry(selected_key)
+                        else:
+                            (cache_dir / f"{selected_key}.json").unlink()
+                            deleted = True
+                    except FileNotFoundError:
+                        deleted = False
+                        toast = "Answer no longer exists."
+                    except OSError:
+                        deleted = False
+                        toast = "Could not delete this answer."
+                    else:
+                        toast = ("Deleted. The same call will be asked fresh next time." if deleted
+                                 else "Answer no longer exists.")
                     board.refresh()
-                    toast, toast_until = "Deleted. The same call will be asked fresh next time.", time.time() + 4
-                    confirm = False
+                    toast_until = time.time() + 4
+                    confirm = None
                 else:
-                    confirm = True
+                    confirm = selected_key
             curses.napms(40)
 
     try:

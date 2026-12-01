@@ -181,7 +181,37 @@ BRIDGE_CACHE=./fixtures mockingbird run --replay --model codex -- pytest
 
 The second command needs no model CLI, login or provider network access. A cache miss returns HTTP **409** immediately, without generating an answer or forwarding to a real API. `--real --replay` replays real-response fixtures only. Replay requires a cache and cannot be combined with `--redact`. Review fixtures for private data before committing them; the cache's `.gitignore` excludes them by default.
 
-Keys include the API, selected CLI command, explicit model/effort, and `BRIDGE_NAMESPACE`. To invalidate fixtures when changing a CLI's configured default model, set a new namespace (for example `BRIDGE_NAMESPACE=codex-default-v2`), or use an explicit `--model`. Old stand-in caches without backend identity stay viewable but are not automatically replayed by v1.14.
+Stand-in keys include the API, selected CLI command, model and effort, `BRIDGE_NAMESPACE`, and the destination host, route, and API version when available. Authentication headers and query keys are not part of the destination. Without an original host hint or upstream override, OpenAI and Anthropic requests use their default provider host, and native requests share an unknown-host identity. To invalidate fixtures when changing a CLI's configured default model, set a new namespace (for example `BRIDGE_NAMESPACE=codex-default-v2`), or use an explicit `--model`.
+
+Old stand-in entries without destination identity remain viewable but are not automatically replayed. Record them again before using `--replay`, or explicitly migrate them as described below. A miss returns HTTP 409. Real API entries use their existing keys and do not need to be re-recorded.
+
+### Migrate destinationless stand-in fixtures
+
+Old stand-in keys did not record the destination. Mockingbird cannot determine which host or deployment produced an old answer. Only migrate a fixture when you have independently verified that its answer belongs to the destination you specify. A mistaken choice can bind the wrong answer to that destination.
+
+Set `BRIDGE_MIGRATE_LEGACY_DESTINATION` to one exact destination and run offline replay against the old fixture directory:
+
+```bash
+BRIDGE_CACHE=./fixtures \
+BRIDGE_MIGRATE_LEGACY_DESTINATION='{"origin":"https://example.openai.azure.com","path":"/openai/deployments/invoice/chat/completions","api_version":"2024-06-01"}' \
+mockingbird run --replay --model codex -- pytest
+```
+
+Use the original upstream origin, request path without the query string, and `api-version` value. Use an empty string for `api_version` if absent. The origin may include an upstream path prefix but must not contain credentials, a query, or a fragment. The request must reach Mockingbird with the same destination, for example through its upstream header or override. A missing host hint can make Mockingbird use the default provider host instead of the original host.
+
+For native Gemini or Bedrock requests that arrive without an upstream host hint, explicitly set `"origin": null` in the destination JSON. This selects the unknown-host identity, not a specific provider host. It has weaker provenance: requests with the same native API, route, and body but different unknown hosts share that identity. Use it only if you accept that ambiguity and have verified the fixture's provenance.
+
+Migration runs only for stand-in `--replay` in the startup scope. It copies a matching destinationless fixture to a new destination-bound key, leaves the old file unchanged, and records the old key in `meta.migrated_from`. It does not overwrite an existing destination-bound fixture. The cache filesystem must support hard links for the atomic no-overwrite write; otherwise migration returns 409. Other destinations still return 409 until you record them or explicitly migrate each one. Unset the migration variable after migrating so later offline misses cannot import more legacy entries. This mechanism supports keys from the immediately preceding backend-aware format, not every older cache format.
+
+Each successful `p` switch creates a separate replay scope. Identical requests replay within that scope, but the first request after a switch is fresh, even if you return to an earlier provider. Before switching again, read `replay_scope` from the bridge's `GET /health` response and save it with your fixtures. Scoped cache entries also contain this value in `meta.replay_scope`.
+
+To replay a scope later, use the same cache directory, model or real mode, namespace, destination, and requests:
+
+```bash
+BRIDGE_REPLAY_SCOPE="scope-from-health" BRIDGE_CACHE=./fixtures mockingbird run --replay --model codex -- pytest
+```
+
+Replace `scope-from-health` with the 32-character lowercase hexadecimal value. Omit `BRIDGE_REPLAY_SCOPE` to use the normal startup scope and its existing fixtures. A scope does not delete or overwrite entries in other scopes.
 
 ## Scripted failures
 
@@ -268,6 +298,10 @@ It has three tabs. Switch with `1` `2` `3` or `l` `a` `c`, the arrow keys, Tab, 
 **1 Live** shows what's happening now. It has a chart of calls (replayed stacked under fresh), a row per model with its state (`asking 4s`, `failed`, `idle`), and the last ten calls with what each one asked. Press `w` to switch between the last 60 minutes, 24 hours and 7 days. The bottom right shows the port and mode, or `● asking` while a call is being answered. The top row holds only the tabs.
 
 Press `p` to rotate between the real API and installed Claude Code, Codex and OpenCode stand-ins. The footer shows the selected backend and model when it can be determined, or `(default)` when it cannot. Claude Code uses Sonnet; Codex and OpenCode use their own configured defaults. Switching is blocked while calls are active and disabled in offline replay mode. **Real API mode can make billable calls** on a cache miss; native Bedrock and Gemini routes do not support real forwarding.
+
+Switching to real mode creates a fresh scope, so the first request in that scope can be billable even if the same real request was cached before the switch.
+
+Local clients with their own caches can read `cache_scope` from `GET /health` before looking up a cached result. This opaque value changes when the bridge process restarts, a `p` switch changes the mode, or the dashboard deletes an answer. If health is unavailable or the field is missing, do not reuse a result under an unknown scope. `cache_scope` is separate from `replay_scope`; it is not a fixture selector. A separate `mockingbird cache --purge` process does not notify an already-running bridge.
 
 **2 Analytics** covers every call so far: the replay rate, time saved, the last 14 days, how fast fresh answers are per model, how often each model is replayed, failed calls, and projects.
 
