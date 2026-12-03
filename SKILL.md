@@ -28,6 +28,8 @@ mockingbird is already the whole thing: HTTP server, provider-format replies, SS
 - Add caching, a "test mode" branch, an LLM adapter or canned answers to the app's code.
 - Copy, reimplement or edit `bridge.py` or `src/mockingbird/`. Run it where it is installed.
 - Write the replies yourself. The stand-in model writes them.
+- Install a hook, edit shell startup files or set `MOCKINGBIRD_ENABLED`. `run` needs none of them (step 3 covers the rare exception).
+- Route real, production or customer data through it, for example a `*-real` or production target that reads live mailboxes or records. Prompts go to the stand-in CLI's model provider and the cache stores them in plaintext. Use synthetic data, and if the project has its own mock for that target, use that or ask the user.
 
 **What you may change in the app: nothing**, apart from one test-only setting, the SDK base URL plus a dummy key, in the test config or environment (step 3 lists them), and only when `run` cannot route the app (see below). Leave the app's existing tests and mocks alone. If the app cannot be routed, stop and tell the user. Do not build a workaround.
 
@@ -97,15 +99,8 @@ For a cooperating app that declares `{"auto_route":"azure-openai"}` in `.mocking
    mockingbird serve --agent                     # agent mode (plain `serve` uses the saved coding agent)
    # env: BRIDGE_PORT=8787 BRIDGE_TIMEOUT=900 BRIDGE_PARALLEL=4 BRIDGE_CACHE=<folder>|off (default ~/.local/state/mockingbird/cache)
    ```
-2. Route the app's calls to the bridge. Pick one way:
-   - **A. Optional hook (Python apps with hard-coded provider URLs).** Installs and upgrades leave shell startup files and existing hooks alone. For a persistent bridge, prefer a hook scoped to the app's environment, and opt in only the test command:
-     ```bash
-     mockingbird hook install <app's python, e.g. .venv/bin/python>
-     mockingbird hook status  <same python>   # shows hook + whether the bridge is running
-     MOCKINGBIRD_ENABLED=1 .venv/bin/python -m pytest
-     ```
-     Only processes started with `MOCKINGBIRD_ENABLED=1` patch `httpx`/`httpx2` and redirect provider calls while `serve` runs. Do not export it globally. Without the opt-in, unrelated scripts keep their original destinations. When `serve` stops, opted-in hooks fall back to the real API: use dummy keys to prevent billing. Never enable the hook in production. `hook uninstall <python>` removes the virtualenv hook. To remove a legacy global hook from `.zshrc` and `.bashrc`, run `mockingbird hook uninstall` without a Python argument and open a new terminal.
-   - **B. Env vars (any language, preferred).** Point the SDK at the bridge with a dummy key, so a call that misses the bridge fails auth instead of being billed:
+2. Route the app's calls to the bridge with **env vars. No hook is needed.** `mockingbird run` sets them for you and loads its own temporary hook for Python apps. Do not install a hook, edit shell startup files or set `MOCKINGBIRD_ENABLED` unless env vars cannot route the app and the user agrees (see "Last resort: hook" below).
+   - **Env vars (any language).** Point the SDK at the bridge with a dummy key, so a call that misses the bridge fails auth instead of being billed:
 
    | SDK | Env for the test process only |
    |---|---|
@@ -119,6 +114,13 @@ For a cooperating app that declares `{"auto_route":"azure-openai"}` in `.mocking
    | Amazon Bedrock | `AWS_ENDPOINT_URL_BEDROCK_RUNTIME=http://127.0.0.1:8787 AWS_ACCESS_KEY_ID=bridge-dummy AWS_SECRET_ACCESS_KEY=bridge-dummy AWS_EC2_METADATA_DISABLED=true` |
 
    Some apps hard-code `base_url` or keep it in settings. If so, override that one setting in the test config only, never in business logic. Grep for `base_url`, `BASE_URL` and `endpoint` to check. The bridge removes these vars from the auto CLI's environment, so even if they leak into the bridge's shell, the CLI can't call itself in a loop.
+   - **Last resort: hook (a Python app that ignores env vars and hard-codes the provider URL).** First try `mockingbird run --hook-only -- <command>`: it loads a temporary hook and installs nothing. Only for a persistent `serve`, and only with the user's agreement, install a hook scoped to the app's virtualenv and opt in just the test command:
+     ```bash
+     mockingbird hook install <app's python, e.g. .venv/bin/python>
+     mockingbird hook status  <same python>   # shows hook + whether the bridge is running
+     MOCKINGBIRD_ENABLED=1 .venv/bin/python -m pytest
+     ```
+     Only processes started with `MOCKINGBIRD_ENABLED=1` patch `httpx`/`httpx2` and redirect provider calls while `serve` runs. Do not export it globally. Without the opt-in, unrelated scripts keep their original destinations. When `serve` stops, opted-in hooks fall back to the real API: use dummy keys to prevent billing. Never enable the hook in production. `hook uninstall <python>` removes the virtualenv hook. To remove a legacy global hook from `.zshrc` and `.bashrc`, run `mockingbird hook uninstall` without a Python argument and open a new terminal.
 3. A fresh answer takes about 5–15 s in auto mode and 10–60 s in agent mode. If the app sets a short client timeout, raise it in the test config only.
 
 ## 4. Run the tests
