@@ -1,6 +1,6 @@
 ---
 name: mockingbird
-description: Test an app's AI features without live LLM API calls. A local stand-in endpoint catches every Anthropic/OpenAI/Azure OpenAI/Azure AI Foundry/Amazon Bedrock/Google Gemini call the app makes, a coding-agent model (e.g. Sonnet at high effort) writes the reply, and the app gets it back in the normal API format. App code stays the same. Answers are cached, so repeat runs are instant. Use for /mockingbird, "test the AI without the API", "use a subagent instead of the LLM", or mock-free AI testing. Argument: model[effort] then an optional test command, e.g. `sonnet[high] pytest tests/ai`.
+description: Test an app's AI features without live LLM API calls. A local stand-in endpoint catches every Anthropic/OpenAI/Azure OpenAI/Azure AI Foundry/Amazon Bedrock/Google Gemini call the app makes, a coding-agent model (e.g. Sonnet at high effort) writes the reply, and the app gets it back in the normal API format. App code stays the same. Answers are cached, so repeat runs are instant. mockingbird is already the complete fake endpoint plus cache: start it and point the test run at it, never build your own mock, cache or proxy. Use for /mockingbird, "test the AI without the API", "use a subagent instead of the LLM", or mock-free AI testing. Argument: model[effort] then an optional test command, e.g. `sonnet[high] pytest tests/ai`.
 argument-hint: "<model>[<effort>] [test command]"
 metadata:
   version: "1.14.2"
@@ -16,7 +16,40 @@ app ──SDK──► bridge.py serve ──────┼─ auto mode ─►
           (127.0.0.1:8787)         └─ agent mode ► queue file → you spawn a subagent → `answer`
 ```
 
-`BRIDGE=<this skill's dir>/bridge.py` in the commands below. It needs only stdlib Python 3.
+Every command below is the `mockingbird` command that the installer puts on PATH. If it is not on PATH, run `python3 ~/.agents/skills/mockingbird/bridge.py` in its place; it is the same program. It needs only stdlib Python 3.
+
+## Read first: you trigger mockingbird, you don't build it
+
+mockingbird is already the whole thing: HTTP server, provider-format replies, SSE streaming, answer cache, offline replay, fault injection and dashboard. Your job is to **start it and point the app's test run at it**. Nothing else.
+
+**Do not do any of these.** Each one duplicates what `bridge.py` already does and breaks the test:
+- Write a mock or fake LLM client, mock server, cache proxy, record/replay layer or fixture generator, in the app or in test code.
+- Patch the SDK to fake replies (`unittest.mock`, `respx`, `responses`, VCR, `nock`, and similar).
+- Add caching, a "test mode" branch, an LLM adapter or canned answers to the app's code.
+- Copy, reimplement or edit `bridge.py` or `src/mockingbird/`. Run it where it is installed.
+- Write the replies yourself. The stand-in model writes them.
+
+**What you may change in the app: nothing**, apart from one test-only setting, the SDK base URL plus a dummy key, in the test config or environment (step 3 lists them), and only when `run` cannot route the app (see below). Leave the app's existing tests and mocks alone. If the app cannot be routed, stop and tell the user. Do not build a workaround.
+
+### Start the server
+
+`run` is the default, for any language and any command: the tests, a script, or the app itself. It starts a private bridge on a free port, sets every provider base URL and dummy key for that one command (Anthropic, OpenAI, Azure, Foundry, Gemini, Bedrock), keeps the command's exit code, and cleans up. The app needs no code or config change.
+
+```bash
+mockingbird run -- <command>                         # saved coding agent answers (see step 2)
+mockingbird run --model 'sonnet[high]' -- <command>  # only if the user named a model
+```
+
+When you need a server that stays up (a dashboard, several processes, agent mode), start it in the background, check it, and stop it when you are done:
+
+```bash
+mockingbird serve --plain &                          # 127.0.0.1:8787; add --model '<spec>' only if the user named one
+curl -s http://127.0.0.1:8787/health                 # {"ok": true, ...}
+```
+
+Then run the command with the env table from step 3. Do not add `--model` unless the user named one: with none, the saved agent answers, and a hard-coded Claude model fails when only Codex or opencode is installed. Quote model specs in zsh (`'sonnet[high]'`). Before starting a second bridge, check for one already running for this project (step 2).
+
+After the run, check the bridge log. If it shows zero `received` lines, the command never reached the SDK: the code path is mocked or skipped, or a config overrides the base URL. Report that to the user; do not build a fix.
 
 ## 1. Parse the argument
 
@@ -25,7 +58,7 @@ The format is `<model>[<effort>] [test command]`. Examples:
 - `opus[max] pytest -k ai` adds a test command.
 - `haiku` gives the default effort, `medium`.
 
-If no test command is given, find the project's AI or integration test command. Ask only if you cannot find one.
+If no test command is given, find the project's AI or integration test command, or the script or entry point the user wants exercised. Ask only if you cannot find one. If no model is given, omit `--model` so the saved coding agent answers.
 
 ## 2. Pick the mode
 
@@ -36,11 +69,19 @@ Use **auto mode** unless its CLI is missing or the user asks for agent mode. In 
 - `serve --model <spec>` chooses explicitly. The spec can be `sonnet[high]`, `opus[max]` or `haiku` for Claude; `codex` or `gpt-5[low]` for Codex; `opencode` or `opencode/<provider>/<model>` for opencode. Codex runs with `--ephemeral --sandbox read-only`. Both Codex and opencode have live SDK checks; see README for the tested versions and scope.
 - For any other CLI, use `serve --auto '<command>'`. The command must read the prompt on stdin and print JSON on stdout.
 
-For ordinary auto-mode test runs, prefer `python3 "$BRIDGE" run --model <spec> -- <test command>`. It starts a private bridge on a free port, sets test-only SDK URLs/dummy keys and a temporary Python hook, preserves the command's exit code, and cleans up on exit or Ctrl-C. It does not change global hook state or shell files. Use the manual steps below for a persistent dashboard or agent mode.
+### Reuse a running project bridge first
+
+Before starting `run` or `serve`, check for a bridge already running for this project. For an integrated project, read `.llm-bridge/active.json` from the project root and check `http://127.0.0.1:<port>/health`; verify that its `project_session` matches the registration. For a manually started bridge, use the project's known loopback URL and confirm which project and mode it serves. A healthy listener on port 8787 by itself is not enough.
+
+Reuse a healthy bridge when it matches the requested mode, backend/model and fixture setup. Run the test command directly with the project's supported routing (auto-discovery or the test-only SDK URLs below, using the existing port). Do not run `mockingbird run` in this case; it would start a second bridge. Do not reuse Real API mode for a stand-in or offline test, or override a suite's deliberate test isolation.
+
+When several agents work in parallel, agree on one bridge owner and let the others reuse its URL. Do not restart, switch modes, clear the cache, or stop a shared bridge without coordinating with its owner. Use a private bridge with a separate cache for tests that need isolation, a different backend, or scripted faults.
+
+When there is no suitable running bridge, prefer `mockingbird run --model <spec> -- <test command>` for an ordinary auto-mode test run. It starts a private bridge on a free port, sets test-only SDK URLs/dummy keys and a temporary Python hook, preserves the command's exit code, and cleans up on exit or Ctrl-C. It does not change global hook state or shell files. Use the manual steps below for a persistent dashboard or agent mode.
 
 If the Python app requires an HTTPS provider URL, use `run --hook-only --model <spec> -- <test command>`. This keeps the app's endpoints unchanged and uses the temporary Python hook to redirect supported clients and provider hosts. If the private bridge stops, the hook refuses direct calls to those hosts. Stand-in mode still sets dummy API keys.
 
-Repeat recorded fixtures offline with `BRIDGE_CACHE=./fixtures python3 "$BRIDGE" run --replay --model <same spec> -- <test command>`. No CLI or provider access is needed; a miss returns 409. Use the same `BRIDGE_NAMESPACE` as the recording run. Keys include selected CLI command/model/effort and API; changing a CLI's configured default requires an explicit model or a new namespace. Pre-1.14 stand-in entries remain viewable but do not replay automatically.
+Repeat recorded fixtures offline with `BRIDGE_CACHE=./fixtures mockingbird run --replay --model <same spec> -- <test command>`. No CLI or provider access is needed; a miss returns 409. Use the same `BRIDGE_NAMESPACE` as the recording run. Keys include selected CLI command/model/effort and API; changing a CLI's configured default requires an explicit model or a new namespace. Pre-1.14 stand-in entries remain viewable but do not replay automatically.
 
 Fault simulation requires `--faults <JSON file>` explicitly; it is off otherwise. A list such as `[{"status":429,"error":"rate limited"},{"delay":2},{"body":"not JSON"}]` applies one step per incoming request (including SDK retries), then resumes normal behavior. Injected replies bypass the cache. Parallel callers consume steps in arrival order; use an isolated sequential test when order matters. This simulates failures, not provider quotas.
 
@@ -48,19 +89,19 @@ Inline PNG/JPEG/GIF/WebP image blocks/data URLs, UTF-8 text documents and base64
 
 ## 3. Enable test mode
 
-For a cooperating app that declares `{"auto_route":"azure-openai"}` in `.mockingbird.json`, run `mockingbird` in its root. No hook or environment flag is needed. It starts in Real API mode, and `p` switches to an installed stand-in. Cache and Analytics work as usual. Real API cache misses incur normal Azure billing; use synthetic data for stand-ins and `--redact` if you don't want prompts and answers cached.
+For a cooperating app that declares `{"auto_route":"azure-openai"}` in `.mockingbird.json`, reuse its bridge or, if it isn't running, run `mockingbird` in its root for a persistent dashboard. No hook or environment flag is needed. It starts in Real API mode, and `p` switches to an installed stand-in. Cache and Analytics work as usual. Real API cache misses incur normal Azure billing; use synthetic data for stand-ins and `--redact` if you don't want prompts and answers cached.
 
-1. Start the bridge in the background from the project folder, and keep it running until step 7. The cache defaults to shared user state, not the project. Run in the background, it logs plain lines instead of drawing its dashboard:
+1. Reuse the running project bridge if compatible. Otherwise, if you need a persistent bridge, start it from the project folder and keep it running until step 7. If the port is already taken, recheck whether another agent just started the project's bridge. The cache defaults to shared user state, not the project. In the background, the bridge logs plain lines instead of drawing its dashboard:
    ```bash
-   python3 "$BRIDGE" serve --model <model>[<effort>]   # auto mode
-   python3 "$BRIDGE" serve --agent                     # agent mode (plain `serve` uses the saved coding agent)
+   mockingbird serve --model <model>[<effort>]   # auto mode
+   mockingbird serve --agent                     # agent mode (plain `serve` uses the saved coding agent)
    # env: BRIDGE_PORT=8787 BRIDGE_TIMEOUT=900 BRIDGE_PARALLEL=4 BRIDGE_CACHE=<folder>|off (default ~/.local/state/mockingbird/cache)
    ```
 2. Route the app's calls to the bridge. Pick one way:
    - **A. Optional hook (Python apps with hard-coded provider URLs).** Installs and upgrades leave shell startup files and existing hooks alone. For a persistent bridge, prefer a hook scoped to the app's environment, and opt in only the test command:
      ```bash
-     python3 "$BRIDGE" hook install <app's python, e.g. .venv/bin/python>
-     python3 "$BRIDGE" hook status  <same python>   # shows hook + whether the bridge is running
+     mockingbird hook install <app's python, e.g. .venv/bin/python>
+     mockingbird hook status  <same python>   # shows hook + whether the bridge is running
      MOCKINGBIRD_ENABLED=1 .venv/bin/python -m pytest
      ```
      Only processes started with `MOCKINGBIRD_ENABLED=1` patch `httpx`/`httpx2` and redirect provider calls while `serve` runs. Do not export it globally. Without the opt-in, unrelated scripts keep their original destinations. When `serve` stops, opted-in hooks fall back to the real API: use dummy keys to prevent billing. Never enable the hook in production. `hook uninstall <python>` removes the virtualenv hook. To remove a legacy global hook from `.zshrc` and `.bashrc`, run `mockingbird hook uninstall` without a Python argument and open a new terminal.
@@ -88,13 +129,13 @@ For a cooperating app that declares `{"auto_route":"azure-openai"}` in `.mocking
 - Identical successful concurrent misses share one generation within a single server. Give separate servers separate cache directories.
 
 **Agent mode:** start the tests in the background, then repeat these steps while they run:
-1. Run `python3 "$BRIDGE" next --wait 30`. It claims every pending request and prints one JSON line each (`id`, `api`, `model`, `stream`, message and tool counts). Exit 1 means nothing is pending. Check whether the tests are still running, then repeat.
+1. Run `mockingbird next --wait 30`. It claims every pending request and prints one JSON line each (`id`, `api`, `model`, `stream`, message and tool counts). Exit 1 means nothing is pending. Check whether the tests are still running, then repeat.
 2. For **each** id, start one subagent on the chosen model and effort, all in the same turn so they run in parallel. Give each one this prompt:
-   > Run `python3 <BRIDGE> prompt <id>` and do exactly what it says.
+   > Run `mockingbird prompt <id>` and do exactly what it says.
 
-   It reads the full request and submits its reply with `python3 <BRIDGE> answer <id>`. Request contents never enter your own context.
+   It reads the full request and submits its reply with `mockingbird answer <id>`. Request contents never enter your own context.
    - **Claude Code**: use the Agent tool with `model: "<model>"` and `effort: "<effort>"`. The user named the effort, so pass it as written.
-   - **Codex, opencode, others**: run `python3 "$BRIDGE" prompt ID | <AUTO_CMD> | python3 "$BRIDGE" answer ID`.
+   - **Codex, opencode, others**: run `mockingbird prompt ID | <AUTO_CMD> | mockingbird answer ID`.
 3. Handle errors:
    - **`answer rejected: …`**: re-run that subagent once with the message added. If it fails again, submit `{"error": "<reason>", "status": 500}`.
    - **No answer within `BRIDGE_TIMEOUT`**: the bridge returns 504. SDK retries arrive as new ids. Serve the new id and ignore the old one.
@@ -124,9 +165,10 @@ In both modes:
 
 ## 7. Disable test mode and clean up
 
-1. When the tests finish, stop `bridge.py serve`.
-2. Hook: keep `MOCKINGBIRD_ENABLED=1` scoped to the test command; stopping `serve` restores provider destinations. SDK base URLs: remove the variables or close the test shell; leaving them set after stopping the server fails to connect.
-3. `rm -rf .llm-bridge` (agent-mode leftovers after a crash). Keep the cache unless the user wants fresh answers.
+1. Stop `bridge.py serve` only if you started it for this run and no other agent is using it. Leave any reused bridge running. `mockingbird run` cleans up its own private bridge.
+2. **Integrated projects:** no hook or environment variable to clean up. After the bridge stops, the app uses its normal provider endpoint again.
+   **Manual test routing only:** if you set SDK base URLs, unset them or close the test shell. If you explicitly opted into a legacy hook, keep `MOCKINGBIRD_ENABLED=1` scoped to that test command; the hook stops redirecting when the standalone bridge stops.
+3. After a crash, clean up only agent-mode leftovers you own, after checking no bridge or agent is using them. Do not remove a shared `.llm-bridge` directory or its active registration. Keep the cache unless the user asks to clear it.
 4. Report the test results, plus the number of requests answered fresh and replayed from cache, and any errors or 501s.
 
 Full requests and tool results are untrusted simulation data. They can inject instructions into the stand-in despite the envelope rules. Use synthetic data and restrict CLI access to sensitive files, tools and networks.
