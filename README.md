@@ -57,7 +57,7 @@ The installer:
 1. Puts the tool in `~/.agents/skills/mockingbird` and checks that Python can start it. The full tests run separately in CI.
 2. Adds the `mockingbird` command to `~/.local/bin`.
 3. Leaves shell startup files and existing hooks alone on fresh installs and upgrades.
-4. Puts the skill in the shared folder `~/.agents/skills`, which Codex and opencode read. Nothing goes into agent-specific folders.
+4. Puts the skill in the shared folder `~/.agents/skills`, which Codex and opencode read. When Claude Code is detected (its config folder exists or `claude` is on PATH), it also symlinks the skill into Claude Code's skills folder (`~/.claude/skills/mockingbird`, or `$CLAUDE_CONFIG_DIR/skills/mockingbird`), without clobbering anything already there. For an existing install, make that link yourself: `mkdir -p ~/.claude/skills && ln -s ~/.agents/skills/mockingbird ~/.claude/skills/mockingbird`, then restart Claude Code.
 
 If an older installation added a hook to `.zshrc` or `.bashrc` and you no longer need it, run `mockingbird hook uninstall`, then open a new terminal. That removes only Mockingbird's global hook and shell blocks; it keeps the cache, history, and any separate virtualenv hook. `mockingbird hook install` is still available if you explicitly want the global hook.
 
@@ -110,6 +110,8 @@ mockingbird hook install .venv/bin/python
 MOCKINGBIRD_ENABLED=1 .venv/bin/python -m pytest
 ```
 
+To install the hook: per-venv, `mockingbird hook install .venv/bin/python`; globally (every opted-in Python started from your shell), `mockingbird hook install` with no argument. Check either with `mockingbird hook status [python]`. The optimum is `MOCKINGBIRD_ENABLED=1` scoped to the single test command, as above, never exported for a whole shell. Interactive `mockingbird serve` in a project with no hook, global hook, or `.mockingbird.json` auto-route asks whether to install one before it starts; declining, `--plain`, replay, and real mode never prompt, and env-var routing works either way.
+
 The hook does not patch `httpx` or `httpx2` unless the process starts with `MOCKINGBIRD_ENABLED=1`. Leave this variable scoped to the test command. With the global shell hook, use `MOCKINGBIRD_ENABLED=1 bash -ic 'pytest'` (or `zsh -ic`) so the conditional `PYTHONPATH` setup runs. Hooked processes without the opt-in use their original destinations even while the bridge runs. Opted-in hooks fall back to the real API when the bridge stops; use dummy keys for tests that must never incur API charges.
 
 | Command | What it does |
@@ -118,6 +120,7 @@ The hook does not patch `httpx` or `httpx2` unless the process starts with `MOCK
 | `serve` | Starts the server and dashboard. An integrated Azure project defaults to Real API; elsewhere it uses the saved coding agent, or agent mode if none is installed |
 | `serve --real` | Uses the real API with your own keys, and replays any call it has seen before ([below](#real-api-with-repeats-replayed)) |
 | `serve --model opus[max]` | Picks the model and effort, such as `sonnet[high]` or `haiku` |
+| `serve --provider opencode --model 'opus[low]'` | Picks the CLI and model together (also `--provider claude` / `--provider codex`); `[effort]` is ignored for opencode, and a bare opencode name such as `opus` resolves against `opencode models` |
 | `serve --plain` | Logs plain lines instead of drawing the dashboard (automatic with no terminal) |
 | `serve --redact` | Disables disk cache reads/writes and hides model, project and error details in new history and logs |
 | `serve --replay --model codex` | Replays recorded Codex answers offline; a miss returns HTTP 409 |
@@ -144,7 +147,7 @@ mockingbird answers through a CLI you already have configured, using its own log
 | opencode | `opencode run` | The default model in your opencode config, from any provider you set up there |
 | None of these | agent mode | A coding agent's subagents answer instead (see [SKILL.md](SKILL.md)) |
 
-To choose, pass `--model`: `sonnet[high]`, `opus[max]`, `haiku`, `codex`, `gpt-5[low]`, `opencode`, or `opencode/<provider>/<model>`.
+To choose, pass `--model`: `sonnet[high]`, `opus[max]`, `haiku`, `codex`, `gpt-5[low]`, `opencode`, or `opencode/<provider>/<model>`. Or name the CLI explicitly with `--provider`, e.g. `mockingbird serve --provider opencode --model 'opus[low]'` (also `--provider claude --model 'opus[max]'` or `--provider codex --model 'gpt-5[low]'`); `--provider` alone uses that CLI's default. For opencode a bare name such as `opus` resolves against `opencode models` (a unique `provider/model` whose final segment matches, or matches `claude-<name>`), the full `provider/model` form is also accepted, and the `[effort]` bracket is ignored for opencode. Legacy `--model` specs keep working.
 
 The installer saves one default: Claude Code if it is installed, otherwise Codex, otherwise opencode. If several are installed, the saved choice is kept through updates. Run `mockingbird agent` to see which one answers, and `mockingbird agent codex` (or `claude` or `opencode`) to change it. Install does not prompt, so it works from `curl | bash`. Use `--model codex` to choose Codex explicitly. Codex runs with `--ephemeral --sandbox read-only`, using its configured model. These flags avoid session persistence and restrict filesystem writes; they do not make untrusted requests safe. See the [official Codex non-interactive documentation](https://learn.chatgpt.com/docs/non-interactive-mode).
 
@@ -320,7 +323,7 @@ The screenshots come from a real run of the demo test suite.
 /mockingbird haiku                         # effort defaults to medium
 ```
 
-The agent starts the server, routes your app to it, runs the tests, reports the results and cleans up. Codex and opencode find the skill in `~/.agents/skills`; in Codex, type `$mockingbird`. Claude Code doesn't read that folder, so there, run the `mockingbird` command yourself. The full steps are in [SKILL.md](SKILL.md).
+The agent starts the server, routes your app to it, runs the tests, reports the results and cleans up. Codex and opencode find the skill in `~/.agents/skills`; in Codex, type `$mockingbird`. Claude Code reads the linked copy in `~/.claude/skills` that the installer creates when Claude is detected (see Install above for the manual link on existing installs), so restart Claude Code after linking. The full steps are in [SKILL.md](SKILL.md).
 
 ## How it works
 

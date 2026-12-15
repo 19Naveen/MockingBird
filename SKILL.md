@@ -59,6 +59,7 @@ The format is `<model>[<effort>] [test command]`. Examples:
 - `sonnet[high]` gives model `sonnet` and effort `high`.
 - `opus[max] pytest -k ai` adds a test command.
 - `haiku` gives the default effort, `medium`.
+- A provider form is also accepted, e.g. `--provider opencode --model 'opus[low]' pytest -k ai`.
 
 If no test command is given, find the project's AI or integration test command, or the script or entry point the user wants exercised. Ask only if you cannot find one. If no model is given, omit `--model` so the saved coding agent answers.
 
@@ -68,7 +69,7 @@ Use **auto mode** unless its CLI is missing or the user asks for agent mode. In 
 
 - Plain `serve` uses the coding agent saved at install: the first one installed, `claude` (Sonnet, medium effort), then `codex` (its configured model), then `opencode` (its configured model). `mockingbird agent` shows which one, and `mockingbird agent <name>` changes it. With none of them, use agent mode.
 - In the interactive dashboard, `p` rotates between the real API and installed stand-ins. It is blocked during active calls and offline replay. Real API cache misses can incur charges. The footer shows the configured model where it can be identified, otherwise `(default)`.
-- `serve --model <spec>` chooses explicitly. The spec can be `sonnet[high]`, `opus[max]` or `haiku` for Claude; `codex` or `gpt-5[low]` for Codex; `opencode` or `opencode/<provider>/<model>` for opencode. Codex runs with `--ephemeral --sandbox read-only`. Both Codex and opencode have live SDK checks; see README for the tested versions and scope.
+- `serve --model <spec>` chooses explicitly. The spec can be `sonnet[high]`, `opus[max]` or `haiku` for Claude; `codex` or `gpt-5[low]` for Codex; `opencode` or `opencode/<provider>/<model>` for opencode. Legacy `--model` specs keep working. `serve --provider <claude|codex|opencode> --model <model>` is the explicit provider form, e.g. `serve --provider opencode --model 'opus[low]'`, `serve --provider claude --model 'opus[max]'`, or `serve --provider codex --model 'gpt-5[low]'`. `--provider` alone uses that CLI's default (claude -> `sonnet[medium]`, codex -> its configured model, opencode -> its configured model). For opencode, a bare model name like `opus` is resolved against `opencode models` (a unique `provider/model` whose final segment matches, or matches `claude-<name>`); the full `provider/model` form is also accepted, and the `[effort]` bracket is ignored for opencode. Codex runs with `--ephemeral --sandbox read-only`. Both Codex and opencode have live SDK checks; see README for the tested versions and scope.
 - For any other CLI, use `serve --auto '<command>'`. The command must read the prompt on stdin and print JSON on stdout.
 
 ### Reuse a running project bridge first
@@ -120,7 +121,7 @@ For a cooperating app that declares `{"auto_route":"azure-openai"}` in `.mocking
      mockingbird hook status  <same python>   # shows hook + whether the bridge is running
      MOCKINGBIRD_ENABLED=1 .venv/bin/python -m pytest
      ```
-     Only processes started with `MOCKINGBIRD_ENABLED=1` patch `httpx`/`httpx2` and redirect provider calls while `serve` runs. Do not export it globally. Without the opt-in, unrelated scripts keep their original destinations. When `serve` stops, opted-in hooks fall back to the real API: use dummy keys to prevent billing. Never enable the hook in production. `hook uninstall <python>` removes the virtualenv hook. To remove a legacy global hook from `.zshrc` and `.bashrc`, run `mockingbird hook uninstall` without a Python argument and open a new terminal.
+     Interactive `mockingbird serve` (a human at a terminal) asks whether to install a hook when the project has none; agents must not answer that prompt for the user, and non-interactive serve never prompts. Only processes started with `MOCKINGBIRD_ENABLED=1` patch `httpx`/`httpx2` and redirect provider calls while `serve` runs. Do not export it globally. Without the opt-in, unrelated scripts keep their original destinations. When `serve` stops, opted-in hooks fall back to the real API: use dummy keys to prevent billing. Never enable the hook in production. `hook uninstall <python>` removes the virtualenv hook. To remove a legacy global hook from `.zshrc` and `.bashrc`, run `mockingbird hook uninstall` without a Python argument and open a new terminal.
 3. A fresh answer takes about 5–15 s in auto mode and 10–60 s in agent mode. If the app sets a short client timeout, raise it in the test config only.
 
 ## 4. Run the tests
