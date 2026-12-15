@@ -92,6 +92,87 @@ class AgentChoiceTests(unittest.TestCase):
         self.assertEqual(agent.saved_agent(), "claude")
 
 
+def fake_opencode_models(models):
+    """Patch `opencode models` to list the given provider/model ids."""
+    return patch.object(agent.subprocess, "run",
+                        return_value=SimpleNamespace(returncode=0, stdout="\n".join(models) + "\n", stderr=""))
+
+
+class ProviderSpecTests(unittest.TestCase):
+    def test_claude_default_and_model_with_effort(self):
+        self.assertEqual(agent.provider_spec("claude"), "sonnet")
+        self.assertEqual(agent.provider_spec("claude", "opus[low]"), "opus[low]")
+        self.assertTrue(agent.auto_cmd(agent.provider_spec("claude", "opus[low]")).startswith(
+            "claude -p --model opus --effort low"))
+
+    def test_codex_default_and_model_with_effort(self):
+        self.assertEqual(agent.provider_spec("codex"), "codex")
+        spec = agent.provider_spec("codex", "gpt-5[low]")
+        self.assertEqual(spec, "gpt-5[low]")
+        cmd = agent.auto_cmd(spec)
+        self.assertIn("codex exec", cmd)
+        self.assertIn("-m gpt-5", cmd)
+        self.assertIn("model_reasoning_effort=low", cmd)
+
+    def test_opencode_default(self):
+        self.assertEqual(agent.provider_spec("opencode"), "opencode")
+
+    def test_opencode_bare_model_resolves_via_opencode_models_and_drops_effort(self):
+        with fake_opencode_models(["claude-agent/opus", "claude-agent/claude-opus-4-8", "openai/gpt-5"]) as run:
+            spec = agent.provider_spec("opencode", "opus[low]")
+        self.assertEqual(spec, "opencode/claude-agent/opus")
+        self.assertIn("-m claude-agent/opus", agent.auto_cmd(spec))
+        self.assertEqual(run.call_args.args[0], ["opencode", "models"])
+
+    def test_opencode_full_forms(self):
+        self.assertEqual(agent.provider_spec("opencode", "claude-agent/opus"), "opencode/claude-agent/opus")
+        self.assertEqual(agent.provider_spec("opencode", "opencode/claude-agent/opus"), "opencode/claude-agent/opus")
+        self.assertEqual(agent.provider_spec("opencode", "claude-agent/opus[low]"), "opencode/claude-agent/opus")
+        self.assertEqual(agent.provider_spec("opencode", "opencode"), "opencode")
+
+    def test_opencode_bare_model_exact_final_segment_and_claude_prefix(self):
+        models = ["claude-agent/claude-opus-4-8", "claude-agent/claude-opus"]
+        with fake_opencode_models(models):
+            self.assertEqual(agent.provider_spec("opencode", "claude-opus-4-8"), "opencode/claude-agent/claude-opus-4-8")
+            self.assertEqual(agent.provider_spec("opencode", "opus-4-8"), "opencode/claude-agent/claude-opus-4-8")
+            self.assertEqual(agent.provider_spec("opencode", "opus"), "opencode/claude-agent/claude-opus")
+
+    def test_provider_spec_errors(self):
+        with self.assertRaises(SystemExit):
+            agent.provider_spec("gemini", "opus")
+        with self.assertRaises(SystemExit):
+            agent.provider_spec("claude", "claude-agent/opus")
+        with self.assertRaises(SystemExit):
+            agent.provider_spec("codex", "openai/gpt-5")
+        with fake_opencode_models(["openai/gpt-5"]):
+            with self.assertRaises(SystemExit):
+                agent.provider_spec("opencode", "opus")
+        with fake_opencode_models(["a/opus", "b/opus", "c/gpt-5"]):
+            with self.assertRaises(SystemExit):
+                agent.provider_spec("opencode", "opus")
+
+    def test_configure_resolves_provider_and_model(self):
+        with fake_opencode_models(["claude-agent/opus", "openai/gpt-5"]), \
+                patch.multiple(state, REAL=False, AUTO=""):
+            spec, plain = cli.configure(["--provider", "opencode", "--model", "opus[low]"])
+            self.assertFalse(plain)
+            self.assertEqual(spec, "opencode/claude-agent/opus")
+            self.assertEqual(state.AUTO, agent.auto_cmd(spec))
+            self.assertFalse(state.REAL)
+        with patch.multiple(state, REAL=False, AUTO=""):
+            spec, _plain = cli.configure(["--provider", "claude"])
+            self.assertEqual(spec, "sonnet")
+            self.assertEqual(state.AUTO, agent.auto_cmd("sonnet"))
+
+    def test_configure_provider_rejects_auto_agent_and_real(self):
+        for args in (["--provider", "claude", "--auto", "custom"],
+                     ["--provider", "claude", "--agent"],
+                     ["--provider", "claude", "--real"]):
+            with self.subTest(args=args), patch.multiple(state, REAL=False, AUTO=""):
+                with self.assertRaises(SystemExit):
+                    cli.configure(args)
+
+
 class ModeRotationTests(unittest.TestCase):
     def test_rotates_installed_backends_and_real(self):
         meta = {"mode": "real API, repeats replayed"}

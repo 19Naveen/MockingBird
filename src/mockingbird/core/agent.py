@@ -419,6 +419,50 @@ def spec_label(spec):
 AGENTS = (("claude", "sonnet", "Claude Code"), ("codex", "codex", "Codex"), ("opencode", "opencode", "opencode"))
 
 
+def _opencode_models():
+    try:
+        result = subprocess.run(["opencode", "models"], capture_output=True, text=True, timeout=10)
+    except (OSError, subprocess.TimeoutExpired):
+        return []
+    if getattr(result, "returncode", 0):
+        return []
+    return [line.strip() for line in (result.stdout or "").splitlines() if "/" in line.strip()]
+
+
+def provider_spec(provider, model=None):
+    """Resolve `--provider P --model M` to the spec string `auto_cmd` understands."""
+    defaults = {cli: spec for cli, spec, _ in AGENTS}
+    if provider not in defaults:
+        sys.exit(f"--provider must be claude, codex or opencode; got {provider!r}")
+    if model is None:
+        return defaults[provider]
+    core, _effort = _parse_spec(model)
+    if provider in ("claude", "codex"):
+        if "/" in core:
+            sys.exit(f"--provider {provider} with model {model!r}: slash specs belong to opencode (use --provider opencode)")
+        return model
+    # opencode: a [effort] bracket is parsed above and then dropped; opencode has no effort flag here.
+    if core == "opencode":
+        return "opencode"
+    if "/" in core:
+        return "opencode/" + core.removeprefix("opencode/")
+    models = _opencode_models()
+    matches = []
+    if core in models:
+        matches = [core]
+    else:
+        for wanted in (core, "claude-" + core):
+            matches = list(dict.fromkeys(m for m in models if m.rsplit("/", 1)[-1] == wanted))
+            if matches:
+                break
+    if len(matches) == 1:
+        return "opencode/" + matches[0]
+    if not matches:
+        sys.exit(f"opencode model {core!r} not found; pass the full form (`--model opencode/<provider>/<model>`, see `opencode models`)")
+    sys.exit(f"opencode model {core!r} is ambiguous; matches: {', '.join(matches[:5])}; "
+             "pass the full form (`--model opencode/<provider>/<model>`)")
+
+
 def mode_label(cli):
     """Describe the actual configured default only when it can be determined safely."""
     if cli == "claude":

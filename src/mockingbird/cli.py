@@ -1,9 +1,12 @@
 """Fake LLM endpoint for tests: parks each API call on disk until a coding-agent subagent answers it.
 
   serve [--model M[E]]  HTTP shim on 127.0.0.1 (Anthropic Messages, OpenAI/Azure/Foundry Chat Completions,
-        [--auto CMD]    Bedrock Converse and Gemini generateContent). Shows a live dashboard in a terminal; --plain
-        [--plain]       (or no terminal) logs lines to stderr instead.
-                        --model sonnet[high] answers each request with a lean `claude -p` call (gpt*/o*: `codex exec`).
+        [--provider P]  Bedrock Converse and Gemini generateContent). Shows a live dashboard in a terminal; --plain
+        [--auto CMD]    (or no terminal) logs lines to stderr instead.
+        [--plain]       --provider claude|codex|opencode picks the CLI, with --model naming its model:
+                        --provider opencode --model opus[low] (the [effort] bracket does not apply to
+                        opencode). --model sonnet[high] answers each request with a lean `claude -p` call
+                        (gpt*/o*: `codex exec`).
         [--redact]      Disable disk caching and hide model, project and error details in history and logs.
         [--replay]      Offline: replay saved answers, return 409 on a cache miss, never call a model or upstream.
         [--faults FILE] Apply a JSON list of errors, raw bodies and delays, one step per incoming API request.
@@ -114,15 +117,18 @@ def configure(args, *, default_real=False):
     mode.add_argument("--auto")
     mode.add_argument("--agent", action="store_true")
     mode.add_argument("--real", action="store_true")
+    parser.add_argument("--provider", choices=["claude", "codex", "opencode"])
     parser.add_argument("--plain", action="store_true")
     parser.add_argument("--redact", action="store_true")
     parser.add_argument("--replay", action="store_true")
     parser.add_argument("--faults")
     opts = parser.parse_args(args)
+    if opts.provider and (opts.auto or opts.agent or opts.real):
+        parser.error("--provider only with --model; it cannot be combined with --auto, --agent or --real")
     if not store.valid_replay_scope(state.REPLAY_SCOPE):
         parser.error("BRIDGE_REPLAY_SCOPE must be a 32-character lowercase hexadecimal scope")
     state.REAL = state.REAL or opts.real or (
-        default_real and not (opts.model or opts.auto or opts.agent or state.AUTO))
+        default_real and not (opts.model or opts.provider or opts.auto or opts.agent or state.AUTO))
     state.REPLAY = state.REPLAY or opts.replay
     state.REDACT = state.REDACT or opts.redact
     legacy_destination = os.environ.get("BRIDGE_MIGRATE_LEGACY_DESTINATION", "")
@@ -159,6 +165,8 @@ def configure(args, *, default_real=False):
             parser.error(f"invalid faults file: {e}")
         state.FAULTS = faults
     spec = opts.model
+    if opts.provider and not state.REAL:
+        spec = agent.provider_spec(opts.provider, opts.model)
     if state.REAL:
         spec, state.AUTO = None, ""
     elif opts.agent:
