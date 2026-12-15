@@ -6,6 +6,7 @@ set -euo pipefail
 
 NAME=mockingbird
 DEST="$HOME/.agents/skills/$NAME"
+CLAUDE_DEST="${CLAUDE_CONFIG_DIR:-$HOME/.claude}/skills/$NAME"
 STATE_DIR="${XDG_STATE_HOME:-$HOME/.local/state}/$NAME"
 PURGE=0
 YES=0
@@ -27,7 +28,7 @@ if [ -f "$HOME/.mockingbird/active.json" ]; then
 fi
 
 echo "This removes the mockingbird command, the hook line in ~/.bashrc and ~/.zshrc,"
-echo "and the skill in ~/.agents/skills."
+echo "and the skill in ~/.agents/skills plus its Claude Code skill link, if it points there."
 if [ "$PURGE" = 1 ]; then
   echo "It also deletes your call history and saved answers in $STATE_DIR."
 else
@@ -62,6 +63,10 @@ rm -rf "$HOME/.mockingbird"
 if [ -L "$HOME/.local/bin/$NAME" ] || grep -q "mockingbird launcher" "$HOME/.local/bin/$NAME" 2>/dev/null; then
   rm "$HOME/.local/bin/$NAME"
   echo "removed ~/.local/bin/$NAME"
+fi
+if [ -L "$CLAUDE_DEST" ] && [ "$(readlink "$CLAUDE_DEST")" = "$DEST" ]; then
+  rm "$CLAUDE_DEST"
+  echo "removed Claude Code skill link $CLAUDE_DEST"
 fi
 rm -rf "$DEST"
 if [ "$PURGE" = 1 ]; then

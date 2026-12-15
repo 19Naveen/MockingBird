@@ -152,3 +152,42 @@ shutil.copyfile(source, args[args.index("-o") + 1])
                     self.assertEqual(hook.read_bytes(), original["hook"])
                 else:
                     self.assertFalse(hook.parent.exists())
+
+    def test_install_links_skill_for_claude_code_and_uninstall_removes_link(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            home = Path(tmp)
+            claude_config = home / ".claude"
+            claude_config.mkdir()
+            env = install_env(home)
+            env["MOCKINGBIRD_SRC"] = str(ROOT)
+            env["CLAUDE_CONFIG_DIR"] = str(claude_config)
+            result = install(env)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            dest = home / ".agents" / "skills" / "mockingbird"
+            link = claude_config / "skills" / "mockingbird"
+            self.assertTrue(link.is_symlink())
+            self.assertEqual(os.readlink(link), str(dest))
+            self.assertTrue((link / "SKILL.md").is_file())
+            result = subprocess.run(["bash", "uninstall.sh", "--yes"], cwd=ROOT, env=env,
+                                    stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=20)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertFalse(link.is_symlink())
+            self.assertFalse(link.exists())
+            self.assertFalse(dest.exists())
+
+    def test_install_leaves_existing_claude_skill_path_alone(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            home = Path(tmp)
+            claude_config = home / ".claude"
+            existing = claude_config / "skills" / "mockingbird"
+            existing.mkdir(parents=True)
+            marker = existing / "marker.txt"
+            marker.write_text("mine\n")
+            env = install_env(home)
+            env["MOCKINGBIRD_SRC"] = str(ROOT)
+            env["CLAUDE_CONFIG_DIR"] = str(claude_config)
+            result = install(env)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertTrue((home / ".agents" / "skills" / "mockingbird" / "SKILL.md").is_file())
+            self.assertFalse(existing.is_symlink())
+            self.assertEqual(marker.read_text(), "mine\n")

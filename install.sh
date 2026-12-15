@@ -12,8 +12,11 @@ REPO_URL="https://github.com/$REPO"
 RAW="https://raw.githubusercontent.com/$REPO"
 BASE="${MOCKINGBIRD_BASE:-$RAW/main}"
 SOURCE="${MOCKINGBIRD_SRC:-}"
-# The skill lives only in the shared skills folder; nothing goes into agent-specific folders.
+# The skill is installed in the shared skills folder; when Claude Code is detected it is also
+# linked into Claude Code's own skills folder, which does not read the shared one.
 DEST="$HOME/.agents/skills/$NAME"
+CLAUDE_SKILLS="${CLAUDE_CONFIG_DIR:-$HOME/.claude}/skills"
+CLAUDE_DEST="$CLAUDE_SKILLS/$NAME"
 
 if [ -t 1 ]; then
   B=$'\e[1m'; D=$'\e[2m'; G=$'\e[32m'; Y=$'\e[33m'; R=$'\e[31m'; C=$'\e[36m'; X=$'\e[0m'
@@ -147,6 +150,20 @@ EOF
 chmod +x "$HOME/.local/bin/$NAME"
 done_ "Command ${B}mockingbird${X} added to ~/.local/bin"
 case ":$PATH:" in *":$HOME/.local/bin:"*) ;; *) note "Add ~/.local/bin to your PATH to use it" ;; esac
+
+# Claude Code reads personal skills from ${CLAUDE_CONFIG_DIR:-~/.claude}/skills, not ~/.agents/skills.
+# Link there when Claude is detected; never clobber anything already at that path, and never fail the install.
+if [ -d "${CLAUDE_CONFIG_DIR:-$HOME/.claude}" ] || command -v claude >/dev/null 2>&1; then
+  if [ -L "$CLAUDE_DEST" ] && [ "$(readlink "$CLAUDE_DEST")" = "$DEST" ]; then
+    done_ "Skill already linked in the Claude Code skills folder ($CLAUDE_DEST)"
+  elif [ -e "$CLAUDE_DEST" ] || [ -L "$CLAUDE_DEST" ]; then
+    note "Claude Code skill path $CLAUDE_DEST already exists, left alone"
+  elif mkdir -p "$CLAUDE_SKILLS" && ln -s "$DEST" "$CLAUDE_DEST"; then
+    done_ "Skill linked into the Claude Code skills folder ($CLAUDE_DEST)"
+  else
+    note "Could not link the skill into $CLAUDE_SKILLS; the shared ~/.agents/skills copy is installed"
+  fi
+fi
 
 done_ "Skill in ~/.agents/skills, the shared folder Codex and opencode read"
 
