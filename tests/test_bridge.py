@@ -1,4 +1,5 @@
 import concurrent.futures
+import contextlib
 import hashlib
 import importlib.util
 import io
@@ -448,6 +449,75 @@ srv.server_close()
             self.assertIn('"${MOCKINGBIRD_ENABLED:-}" = 1', rc.read_text())
             cli.hook_global("uninstall")
         self.assertEqual(rc.read_text(), original)
+
+    def _offer_hook(self, cwd, answer=None, *, interactive=True, side_effect=None):
+        """Run offer_project_hook with hook installers and input mocked; return (result, hook, hook_global, out)."""
+        out = io.StringIO()
+        with patch.object(cli, "HOOK_DIR", self.root / "hook"), \
+                patch.object(cli, "hook") as hook_install, patch.object(cli, "hook_global") as global_install, \
+                patch.dict(os.environ, {"VIRTUAL_ENV": ""}), \
+                patch("builtins.input", side_effect=side_effect, return_value=answer) as ask, \
+                contextlib.redirect_stdout(out):
+            result = cli.offer_project_hook(cwd, interactive=interactive)
+        return result, hook_install, global_install, ask, out.getvalue()
+
+    def test_offer_hook_noninteractive_never_prompts(self):
+        result, hook_install, global_install, ask, _out = self._offer_hook(self.root, interactive=False)
+        self.assertFalse(result)
+        ask.assert_not_called()
+        hook_install.assert_not_called()
+        global_install.assert_not_called()
+
+    def test_offer_hook_covered_by_venv_pth_never_prompts(self):
+        site = self.root / ".venv" / "lib" / "python3.12" / "site-packages"
+        site.mkdir(parents=True)
+        (site / "mockingbird_hook.pth").write_text("import mockingbird_hook\n")
+        result, hook_install, global_install, ask, _out = self._offer_hook(self.root, answer="y")
+        self.assertFalse(result)
+        ask.assert_not_called()
+        hook_install.assert_not_called()
+        global_install.assert_not_called()
+
+    def test_offer_hook_covered_by_mockingbird_json_never_prompts(self):
+        (self.root / ".mockingbird.json").write_text(json.dumps({"auto_route": "azure-openai"}))
+        result, hook_install, global_install, ask, _out = self._offer_hook(self.root, answer="y")
+        self.assertFalse(result)
+        ask.assert_not_called()
+        hook_install.assert_not_called()
+        global_install.assert_not_called()
+
+    def test_offer_hook_declined_installs_nothing(self):
+        result, hook_install, global_install, ask, out = self._offer_hook(self.root, answer="n")
+        self.assertFalse(result)
+        ask.assert_called_once()
+        hook_install.assert_not_called()
+        global_install.assert_not_called()
+        self.assertIn("without a hook", out)
+
+    def test_offer_hook_installs_into_project_venv_on_yes(self):
+        python = self.root / ".venv" / "bin" / "python"
+        python.parent.mkdir(parents=True)
+        python.write_text("")
+        result, hook_install, global_install, _ask, out = self._offer_hook(self.root, answer="y")
+        self.assertTrue(result)
+        hook_install.assert_called_once_with("install", str(python))
+        global_install.assert_not_called()
+        self.assertIn(f"MOCKINGBIRD_ENABLED=1 {python} -m pytest", out)
+
+    def test_offer_hook_installs_globally_on_yes_without_venv(self):
+        result, hook_install, global_install, _ask, out = self._offer_hook(self.root, answer="yes")
+        self.assertTrue(result)
+        global_install.assert_called_once_with("install")
+        hook_install.assert_not_called()
+        self.assertIn("new terminal", out)
+
+    def test_offer_hook_eof_continues_without_hook(self):
+        result, hook_install, global_install, _ask, out = self._offer_hook(
+            self.root, side_effect=EOFError)
+        self.assertFalse(result)
+        hook_install.assert_not_called()
+        global_install.assert_not_called()
+        self.assertIn("without a hook", out)
 
     def test_update_uses_only_release_tag_and_pins_payloads(self):
         urls = []

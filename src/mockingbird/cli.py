@@ -337,6 +337,72 @@ def update():
     sys.exit(code)
 
 
+def project_pythons(cwd=None):
+    """Python executables of this project's venvs, $VIRTUAL_ENV first, then ./.venv, ./venv, ./env."""
+    cwd = Path.cwd() if cwd is None else Path(cwd)
+    roots = [Path(os.environ["VIRTUAL_ENV"])] if os.environ.get("VIRTUAL_ENV") else []
+    roots += [cwd / ".venv", cwd / "venv", cwd / "env"]
+    found = []
+    for root in roots:
+        for rel in ("bin/python", "bin/python3", "Scripts/python.exe"):
+            python = root / rel
+            if python.is_file() and python not in found:
+                found.append(python)
+    return found
+
+
+def hook_coverage(cwd=None, env=None):
+    """(covered, why): does this project already reach serve without installing a hook here?"""
+    cwd = Path.cwd() if cwd is None else Path(cwd)
+    env = os.environ if env is None else env
+    try:
+        if json.loads((cwd / ".mockingbird.json").read_text()) == {"auto_route": "azure-openai"}:
+            return True, "project .mockingbird.json auto_route (HTTP discovery, no hook needed)"
+    except (OSError, ValueError):
+        pass
+    if str(HOOK_DIR) in env.get("PYTHONPATH", "").split(os.pathsep) and (HOOK_DIR / "sitecustomize.py").is_file():
+        return True, "global hook on PYTHONPATH"
+    roots = [Path(env["VIRTUAL_ENV"])] if env.get("VIRTUAL_ENV") else []
+    roots += [cwd / ".venv", cwd / "venv", cwd / "env"]
+    for root in roots:
+        candidates = list(root.glob("lib/python*/site-packages/mockingbird_hook.pth"))
+        candidates.append(root / "Lib" / "site-packages" / "mockingbird_hook.pth")
+        if any(p.is_file() for p in candidates):
+            return True, f"hook installed in {root}"
+    return False, "no .mockingbird.json auto_route, global hook, or per-venv hook found"
+
+
+def offer_project_hook(cwd=None, *, interactive=None):
+    """Ask (in a terminal only) whether to install a hook for this project. Returns True if one was installed."""
+    covered, _why = hook_coverage(cwd)
+    if covered:
+        return False
+    if interactive is None:
+        interactive = sys.stdin.isatty() and sys.stdout.isatty()
+    if not interactive:
+        return False
+    print("No mockingbird hook found for this project "
+          "(no per-venv hook, global hook, or .mockingbird.json auto_route).")
+    try:
+        answer = input("Install the mockingbird hook for this project now? [y/N] ")
+    except EOFError:
+        print("Continuing without a hook; serve still starts.")
+        return False
+    if answer.strip().lower() not in ("y", "yes"):
+        print("Continuing without a hook. Serve still starts, and env-var "
+              "and auto_route routing work without a hook.")
+        return False
+    pythons = project_pythons(cwd)
+    if pythons:
+        hook("install", str(pythons[0]))
+        print(f"Run tests with: MOCKINGBIRD_ENABLED=1 {pythons[0]} -m pytest")
+    else:
+        hook_global("install")
+        print("Open a new terminal, then run tests with MOCKINGBIRD_ENABLED=1 "
+              "(for example: MOCKINGBIRD_ENABLED=1 python -m pytest).")
+    return True
+
+
 def hook_global(action):
     rcs = [Path.home() / f for f in RC_FILES if (Path.home() / f).exists()]
     block = re.compile(r"\n?# >>> mockingbird >>>.*?# <<< mockingbird <<<\n", re.S)
@@ -707,6 +773,8 @@ def main(argv=None):
         if project_file:
             state.PROJECT_SESSION = secrets.token_hex(16)
         spec, plain = configure(args, default_real=project_file is not None)
+        if not plain and not state.REPLAY and not state.REAL:
+            offer_project_hook()
         # Dashboard in a real terminal; plain log lines when asked, or when an agent runs us in the background.
         live = not plain and sys.stdout.isatty() and sys.stdin.isatty()
         state.JOURNAL = dashboard.Journal()
