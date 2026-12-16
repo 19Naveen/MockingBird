@@ -30,6 +30,9 @@
                         with MOCKINGBIRD_ENABLED=1 and while serve runs, Python API calls go to the bridge; when it
                         stops, they go to the real API. No args: global (opted-in Python started from your shell,
                         via a PYTHONPATH line in ~/.bashrc and ~/.zshrc). PYTHON: only that one environment.
+  install|setup [PYTHON]  install the hook for this project: PYTHON if given, else the venv python found here
+                        (.venv/venv/env/$VIRTUAL_ENV), else the global hook. Alias of hook install with the path
+                        filled in.
   next [--wait S]       claim every pending request, print one JSON line each (exit 1 if none)
   prompt ID             print the full subagent prompt for a claimed request
   answer ID             read the subagent's JSON reply on stdin, validate it, hand it to the shim
@@ -390,7 +393,8 @@ def offer_project_hook(cwd=None, *, interactive=None):
         return False
     if answer.strip().lower() not in ("y", "yes"):
         print("Continuing without a hook. Serve still starts, and env-var "
-              "and auto_route routing work without a hook.")
+              "and auto_route routing work without a hook, or run `mockingbird install` "
+              "in the project to set it up.")
         return False
     pythons = project_pythons(cwd)
     if pythons:
@@ -401,6 +405,25 @@ def offer_project_hook(cwd=None, *, interactive=None):
         print("Open a new terminal, then run tests with MOCKINGBIRD_ENABLED=1 "
               "(for example: MOCKINGBIRD_ENABLED=1 python -m pytest).")
     return True
+
+
+def install_hook(args):
+    if len(args) > 1:
+        sys.exit("usage: mockingbird install [PYTHON]  (alias: mockingbird setup)")
+    if args:
+        hook("install", args[0])
+        return
+    pythons = project_pythons()
+    if pythons:
+        print(f"Installing the mockingbird hook in {pythons[0]} ...")
+        hook("install", str(pythons[0]))
+        print(f"Run tests with: MOCKINGBIRD_ENABLED=1 {pythons[0]} -m pytest")
+    else:
+        print("No venv python found (checked $VIRTUAL_ENV, .venv, venv, env); "
+              "installing the global hook instead.")
+        hook_global("install")
+        print("Open a new terminal, then run tests with MOCKINGBIRD_ENABLED=1 "
+              "(for example: MOCKINGBIRD_ENABLED=1 python -m pytest).")
 
 
 def hook_global(action):
@@ -824,6 +847,8 @@ def main(argv=None):
             log.log("stopped")
     elif cmd == "run":
         sys.exit(run_command(args))
+    elif cmd in ("install", "setup"):
+        install_hook(args)
     elif cmd == "hook" and len(args) in (1, 2) and args[0] in ("install", "uninstall", "status"):
         hook(*args)
     elif cmd == "cache" and not state.CACHE:

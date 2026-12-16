@@ -519,6 +519,59 @@ srv.server_close()
         global_install.assert_not_called()
         self.assertIn("without a hook", out)
 
+    def _install_hook(self, args, *, via_main=False):
+        """Run install_hook (or main) from self.root with hook installers mocked; return (hook, hook_global, out)."""
+        out = io.StringIO()
+        cwd = Path.cwd()
+        try:
+            os.chdir(self.root)
+            with patch.object(cli, "hook") as hook_install, patch.object(cli, "hook_global") as global_install, \
+                    patch.dict(os.environ, {"VIRTUAL_ENV": ""}), contextlib.redirect_stdout(out):
+                if via_main:
+                    cli.main(args)
+                else:
+                    cli.install_hook(args)
+        finally:
+            os.chdir(cwd)
+        return hook_install, global_install, out.getvalue()
+
+    def test_install_with_explicit_python_calls_hook(self):
+        hook_install, global_install, _out = self._install_hook(["/some/.venv/bin/python"])
+        hook_install.assert_called_once_with("install", "/some/.venv/bin/python")
+        global_install.assert_not_called()
+
+    def test_install_with_project_venv_python(self):
+        python = self.root / ".venv" / "bin" / "python"
+        python.parent.mkdir(parents=True)
+        python.write_text("")
+        hook_install, global_install, out = self._install_hook([])
+        hook_install.assert_called_once_with("install", str(python))
+        global_install.assert_not_called()
+        self.assertIn(f"Installing the mockingbird hook in {python}", out)
+        self.assertIn(f"Run tests with: MOCKINGBIRD_ENABLED=1 {python} -m pytest", out)
+
+    def test_install_without_venv_installs_global_hook(self):
+        hook_install, global_install, out = self._install_hook([])
+        global_install.assert_called_once_with("install")
+        hook_install.assert_not_called()
+        self.assertIn("No venv python found", out)
+        self.assertIn("Open a new terminal", out)
+
+    def test_setup_alias_installs_via_main(self):
+        python = self.root / ".venv" / "bin" / "python"
+        python.parent.mkdir(parents=True)
+        python.write_text("")
+        hook_install, global_install, _out = self._install_hook(["setup"], via_main=True)
+        hook_install.assert_called_once_with("install", str(python))
+        global_install.assert_not_called()
+
+    def test_install_with_two_args_exits(self):
+        with patch.object(cli, "hook") as hook_install, patch.object(cli, "hook_global") as global_install, \
+                self.assertRaises(SystemExit):
+            cli.install_hook(["a", "b"])
+        hook_install.assert_not_called()
+        global_install.assert_not_called()
+
     def test_update_uses_only_release_tag_and_pins_payloads(self):
         urls = []
 
