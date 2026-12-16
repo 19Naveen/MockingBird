@@ -117,10 +117,11 @@ For a cooperating app that declares `{"auto_route":"azure-openai"}` in `.mocking
    Some apps hard-code `base_url` or keep it in settings. If so, override that one setting in the test config only, never in business logic. Grep for `base_url`, `BASE_URL` and `endpoint` to check. The bridge removes these vars from the auto CLI's environment, so even if they leak into the bridge's shell, the CLI can't call itself in a loop.
    - **Last resort: hook (a Python app that ignores env vars and hard-codes the provider URL).** First try `mockingbird run --hook-only -- <command>`: it loads a temporary hook and installs nothing. Only for a persistent `serve`, and only with the user's agreement, install a hook scoped to the app's virtualenv and opt in just the test command:
      ```bash
-     mockingbird hook install <app's python, e.g. .venv/bin/python>
-     mockingbird hook status  <same python>   # shows hook + whether the bridge is running
+     mockingbird install            # run in the project root: auto-detects .venv/venv/env/$VIRTUAL_ENV; global hook if none
      MOCKINGBIRD_ENABLED=1 .venv/bin/python -m pytest
      ```
+
+     The precise alternative is `mockingbird hook install <app's python, e.g. .venv/bin/python>` followed by `mockingbird hook status <same python>` (shows hook and whether the bridge is running).
      Interactive `mockingbird serve` (a human at a terminal) asks whether to install a hook when the project has none; agents must not answer that prompt for the user, and non-interactive serve never prompts. Only processes started with `MOCKINGBIRD_ENABLED=1` patch `httpx`/`httpx2` and redirect provider calls while `serve` runs. Do not export it globally. Without the opt-in, unrelated scripts keep their original destinations. When `serve` stops, opted-in hooks fall back to the real API: use dummy keys to prevent billing. Never enable the hook in production. `hook uninstall <python>` removes the virtualenv hook. To remove a legacy global hook from `.zshrc` and `.bashrc`, run `mockingbird hook uninstall` without a Python argument and open a new terminal.
 3. A fresh answer takes about 5–15 s in auto mode and 10–60 s in agent mode. If the app sets a short client timeout, raise it in the test config only.
 

@@ -103,12 +103,14 @@ Native provider SDKs use their own endpoints:
 
 Set the matching dummy key as well: `ANTHROPIC_FOUNDRY_API_KEY`, `GOOGLE_API_KEY`, `GEMINI_API_KEY`, or `AWS_ACCESS_KEY_ID` / `AWS_SECRET_ACCESS_KEY` to `bridge-dummy`. For Bedrock, set `AWS_EC2_METADATA_DISABLED=true` so boto3 does not look for instance credentials. Vertex AI uses Application Default Credentials: the opt-in hook supplies dummy credentials while the bridge runs; without the hook, pass a dummy token in the test client. `mockingbird run` sets all of these for the child command.
 
-If your app hard-codes its provider URL, use an optional hook in its Python environment:
+If your app hard-codes its provider URL, use an optional hook in its Python environment. Run this in the project root:
 
 ```bash
-mockingbird hook install .venv/bin/python
+mockingbird install
 MOCKINGBIRD_ENABLED=1 .venv/bin/python -m pytest
 ```
+
+`mockingbird setup` is the same command. `mockingbird install` auto-detects the venv python (`.venv`, `venv`, `env`, or `$VIRTUAL_ENV`) and falls back to the global hook when there is none.
 
 To install the hook: per-venv, `mockingbird hook install .venv/bin/python`; globally (every opted-in Python started from your shell), `mockingbird hook install` with no argument. Check either with `mockingbird hook status [python]`. The opt-in is `MOCKINGBIRD_ENABLED=1` scoped to the single test command, as above, never exported for a whole shell. Interactive `mockingbird serve` in a project with no hook, global hook, or `.mockingbird.json` auto-route asks whether to install one before it starts; declining, `--plain`, replay, and real mode never prompt, and env-var routing works either way.
 
@@ -132,6 +134,7 @@ The hook does not patch `httpx` or `httpx2` unless the process starts with `MOCK
 | `cache --purge` | Deletes every saved answer after asking (`--yes` skips the question). Your history stays |
 | `update` | Installs the newest release. Your history and saved answers stay |
 | `uninstall` | Removes mockingbird after asking. `--purge` also deletes your history and saved answers |
+| `install` / `setup` | Installs the hook for this project (auto-detects venv python, else global) |
 | `hook status` | Shows whether the hook is active in this terminal, and whether the server is on |
 | `hook uninstall` | Removes the hook and restores your shell files exactly |
 | `selftest`, `version` | Runs the built-in checks, prints the version |
