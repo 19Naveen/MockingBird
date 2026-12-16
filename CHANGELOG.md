@@ -1,3 +1,10 @@
+# v1.15.0
+
+- `serve` and `run` accept `--provider claude|codex|opencode` alongside `--model`, e.g. `mockingbird serve --provider opencode --model 'opus[low]'`. `--provider` alone uses that CLI's default model. For opencode, a bare model name such as `opus` resolves against `opencode models`; the `[effort]` bracket is ignored for opencode. Legacy `--model` specs keep working.
+- `mockingbird install` (alias `mockingbird setup`) sets up the hook for the current project in one command: it auto-detects the venv python (`.venv`, `venv`, `env`, or `$VIRTUAL_ENV`), falls back to the global hook when there is none, and prints the test command to run. An explicit python argument is still accepted.
+- Interactive `mockingbird serve` in a project with no hook, global hook, or `.mockingbird.json` auto-route asks whether to install a hook before it starts. Declining continues serving; `--plain`, replay, real mode, `run`, and non-terminal starts never prompt.
+- The installer now also links the skill into Claude Code's skills folder (`~/.claude/skills/mockingbird`, or `$CLAUDE_CONFIG_DIR/skills/mockingbird`) when Claude Code is detected, without clobbering anything already there. `uninstall` removes only that link. Existing installs can make the link manually: `mkdir -p ~/.claude/skills && ln -s ~/.agents/skills/mockingbird ~/.claude/skills/mockingbird`, then restart Claude Code.
+
 # v1.14.2
 
 - Installs and updates from GitHub fetch the payload in one archive instead of 25 separate downloads. If the archive is unavailable, the installer falls back to individual downloads.
