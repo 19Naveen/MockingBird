@@ -1,4 +1,4 @@
-"""Fake LLM endpoint for tests: parks each API call on disk until a coding-agent subagent answers it.
+"""Fake LLM endpoint for tests: answers each API call through a coding-agent CLI or replays saved answers.
 
   serve [--model M[E]]  HTTP shim on 127.0.0.1 (Anthropic Messages, OpenAI/Azure/Foundry Chat Completions,
         [--provider P]  Bedrock Converse and Gemini generateContent). Shows a live dashboard in a terminal; --plain
@@ -12,9 +12,9 @@
         [--faults FILE] Apply a JSON list of errors, raw bodies and delays, one step per incoming API request.
         [--real]        --real: no stand-in model. A call seen before is replayed; anything new goes to the real
                         API with the app's own key (Anthropic, OpenAI, Azure/Foundry) and its answer is saved.
-        [--agent]       Default: the coding agent saved by install or `mockingbird agent` (sonnet[medium] for Claude
-                        Code). --auto CMD runs any command instead (prompt on stdin, JSON on stdout). --agent: a coding
-                        agent serves requests via next/answer.
+                        Default: the coding agent saved by install or `mockingbird agent` (sonnet[medium] for Claude
+                        Code). --auto CMD runs any command instead (prompt on stdin, JSON on stdout). With no
+                        installed coding agent and no --auto, serve exits; --replay and --real need no model.
                         Every call is logged (metadata only) to ~/.local/state/mockingbird/calls.db.
   agent [claude|codex|opencode|clear]
                         show which installed coding agent answers requests with no --model; with a name, save it
@@ -33,13 +33,11 @@
   install|setup [PYTHON]  install the hook for this project: PYTHON if given, else the venv python found here
                         (.venv/venv/env/$VIRTUAL_ENV), else the global hook. Alias of hook install with the path
                         filled in.
-  next [--wait S]       claim every pending request, print one JSON line each (exit 1 if none)
-  prompt ID             print the full subagent prompt for a claimed request
-  answer ID             read the subagent's JSON reply on stdin, validate it, hand it to the shim
   selftest              run the built-in check
   version               print the mockingbird version
 
-Env: BRIDGE_DIR (./.llm-bridge), BRIDGE_PORT (8787), BRIDGE_TIMEOUT seconds (900),
+Env: BRIDGE_DIR (temp scratch folder for prompt/media files, default <tempdir>/mockingbird),
+     BRIDGE_PORT (8787), BRIDGE_TIMEOUT seconds (900),
      BRIDGE_AUTO (same as --auto), BRIDGE_PARALLEL (4, max auto commands at once),
      BRIDGE_REPLAY=1 (offline), BRIDGE_NAMESPACE (fixture version, in addition to backend identity),
      BRIDGE_REPLAY_SCOPE (replay scope from GET /health or a cache entry),
@@ -118,7 +116,6 @@ def configure(args, *, default_real=False):
     mode = parser.add_mutually_exclusive_group()
     mode.add_argument("--model")
     mode.add_argument("--auto")
-    mode.add_argument("--agent", action="store_true")
     mode.add_argument("--real", action="store_true")
     parser.add_argument("--provider", choices=["claude", "codex", "opencode"])
     parser.add_argument("--plain", action="store_true")
@@ -126,12 +123,12 @@ def configure(args, *, default_real=False):
     parser.add_argument("--replay", action="store_true")
     parser.add_argument("--faults")
     opts = parser.parse_args(args)
-    if opts.provider and (opts.auto or opts.agent or opts.real):
-        parser.error("--provider only with --model; it cannot be combined with --auto, --agent or --real")
+    if opts.provider and (opts.auto or opts.real):
+        parser.error("--provider only with --model; it cannot be combined with --auto or --real")
     if not store.valid_replay_scope(state.REPLAY_SCOPE):
         parser.error("BRIDGE_REPLAY_SCOPE must be a 32-character lowercase hexadecimal scope")
     state.REAL = state.REAL or opts.real or (
-        default_real and not (opts.model or opts.provider or opts.auto or opts.agent or state.AUTO))
+        default_real and not (opts.model or opts.provider or opts.auto or state.AUTO))
     state.REPLAY = state.REPLAY or opts.replay
     state.REDACT = state.REDACT or opts.redact
     legacy_destination = os.environ.get("BRIDGE_MIGRATE_LEGACY_DESTINATION", "")
@@ -172,17 +169,15 @@ def configure(args, *, default_real=False):
         spec = agent.provider_spec(opts.provider, opts.model)
     if state.REAL:
         spec, state.AUTO = None, ""
-    elif opts.agent:
-        state.AUTO = ""
     elif opts.auto:
         state.AUTO = opts.auto
     elif not spec and not state.AUTO:
         spec = agent.default_spec()
-        if not spec:
-            log.log("no coding agent found (claude, codex or opencode): agent mode, a subagent answers. "
-                    "Install one for automatic answers.")
     if spec:
         state.AUTO = agent.auto_cmd(spec)
+    if not state.REAL and not state.REPLAY and not state.AUTO:
+        sys.exit("no coding agent found (claude, codex or opencode): install one, pass --model or --provider, "
+                 "or use --auto CMD; --replay and --real need no model")
     return spec, opts.plain
 
 
@@ -204,7 +199,7 @@ def run_command(args):
         active = root / "active.json"
         (root / "sitecustomize.py").write_text(SITECUSTOMIZE)
         (root / "mockingbird_hook.py").write_text((ROOT / "mockingbird_hook.py").read_text())
-        server_env = {**agent._child_env(), "BRIDGE_PORT": "0", "BRIDGE_DIR": str(root / "queue"), "BRIDGE_STATE": str(active)}
+        server_env = {**agent._child_env(), "BRIDGE_PORT": "0", "BRIDGE_STATE": str(active)}
         try:
             bridge = subprocess.Popen([sys.executable, str(ROOT / "bridge.py"), "serve", "--plain", *options],
                                       env=server_env, start_new_session=True)
@@ -820,7 +815,7 @@ def main(argv=None):
                              else agent.mode_label({"sonnet": "claude", "codex": "codex", "opencode": "opencode"}[spec])
                              if spec in ("sonnet", "codex", "opencode")
                              else f"{agent.spec_label(spec)} answers" if spec
-                             else "custom auto command" if state.AUTO else "agent mode (subagents answer)"),
+                             else "custom auto command"),
                     "address": f"http://127.0.0.1:{srv.server_port}",
                     "cache": str(state.CACHE) if state.CACHE else "",
                     "hook": "on in this terminal" if hooked else "off here (env vars or per-venv hook)",
@@ -840,6 +835,10 @@ def main(argv=None):
                     if json.loads(active_file.read_text()) == active:
                         active_file.unlink(missing_ok=True)
                 except (OSError, ValueError):
+                    pass
+                try:
+                    active_file.parent.rmdir()
+                except OSError:
                     pass
             else:
                 active_file.unlink(missing_ok=True)
@@ -866,18 +865,6 @@ def main(argv=None):
         sys.exit(agent_command(args))
     elif cmd == "stats":
         print(dashboard.report(dashboard.Journal()))
-    elif cmd == "next":
-        got = agent.claim(float(args[args.index("--wait") + 1]) if "--wait" in args else 30)
-        print("\n".join(json.dumps(g) for g in got))
-        sys.exit(0 if got else 1)
-    elif cmd == "prompt":
-        print(agent.prompt(args[0]))
-    elif cmd == "answer":
-        try:
-            agent.answer(args[0], sys.stdin.read())
-        except (ValueError, AssertionError) as e:
-            sys.exit(f"answer rejected: {e}")
-        print("accepted")
     elif cmd == "selftest":
         selftest()
     elif cmd in ("version", "--version"):

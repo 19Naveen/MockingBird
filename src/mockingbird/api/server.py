@@ -272,7 +272,7 @@ class Shim(BaseHTTPRequestHandler):
                 return self._error(api, e.status, "bridge: " + str(e))
             except (ValueError, TypeError, KeyError) as e:
                 return self._error(api, 400, f"bridge: invalid {api} request: {e}")
-        rid = f"{time.time_ns()}-{uuid.uuid4().hex[:6]}"  # sortable, so `next` serves oldest first
+        rid = f"{time.time_ns()}-{uuid.uuid4().hex[:6]}"  # sortable, oldest first
         model = str(req.get("model", "(no model)"))
         try:
             destination = standin_destination(api, self.headers, self.path) if not state.REAL else None
@@ -297,7 +297,7 @@ class Shim(BaseHTTPRequestHandler):
             return self._real("openai" if api == "openai_responses" else api, raw, req, rid, model, t0)
         ans, source = answers.get_answer(api, path, req, rid, destination)
         if ans is None:
-            status, msg = 504, f"bridge: no subagent answer within {state.TIMEOUT:.0f}s"
+            status, msg = 504, f"bridge: no answer within {state.TIMEOUT:.0f}s"
         elif "error" in ans:
             status, msg = int(ans.get("status", 500)), "bridge: " + str(ans["error"])
         else:
@@ -318,7 +318,7 @@ class Shim(BaseHTTPRequestHandler):
                     self._send(200, body)
                 log.log(f"{rid} answered ({source}, {time.time() - t0:.1f}s)")
                 return self._record(rid, model, api, source, t0, store.describe(ans),
-                                    answered_by=dashboard.standin_name(state.AUTO or "agent"))
+                                    answered_by=dashboard.standin_name(state.AUTO))
             except attachments.InputError as e:
                 status, msg = e.status, "bridge: " + str(e)
             except (KeyError, TypeError, IndexError) as e:
@@ -337,10 +337,9 @@ def serve(port=None):
         raise ValueError("BRIDGE_REPLAY_SCOPE must be a 32-character lowercase hexadecimal scope")
     if state.REPLAY and (not state.CACHE or state.REDACT):
         raise ValueError("offline replay requires an enabled cache and cannot use --redact")
-    store.dirs()
     srv = ThreadingHTTPServer(("127.0.0.1", port), Shim)  # loopback only
     state.BRIDGE_PORTS.add(srv.server_port)
     mode = ("offline replay" if state.REPLAY else "real API (repeats replayed)" if state.REAL
-            else f"auto: {state.AUTO}" if state.AUTO else "agent serves via next/answer")
+            else f"auto: {state.AUTO}" if state.AUTO else "no answering model configured")
     log.log(f"v{state.VERSION} listening on http://127.0.0.1:{srv.server_port}  mode={mode}  cache={state.CACHE or 'off'}")
     return srv

@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import os
 import secrets
+import tempfile
 import threading
 from pathlib import Path
 
@@ -40,7 +41,8 @@ REDIRECT_VARS = ("ANTHROPIC_BASE_URL", "OPENAI_BASE_URL", "AZURE_OPENAI_ENDPOINT
                  "ANTHROPIC_API_KEY", "OPENAI_API_KEY", "AZURE_OPENAI_API_KEY")
 
 STATE = Path(os.environ.get("BRIDGE_STATE", str(Path.home() / ".mockingbird" / "active.json")))
-DIR = Path(os.environ.get("BRIDGE_DIR", ".llm-bridge")).resolve()
+# Scratch folder for temporary prompt and media files (no queue).
+DIR = Path(os.environ.get("BRIDGE_DIR", str(Path(tempfile.gettempdir()) / "mockingbird")))
 PORT = int(os.environ.get("BRIDGE_PORT", "8787"))
 BRIDGE_PORTS = set()
 TIMEOUT = float(os.environ.get("BRIDGE_TIMEOUT", "900"))

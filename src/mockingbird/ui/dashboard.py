@@ -56,7 +56,7 @@ REFRESH = 1.0
 MARGIN = 3
 PAGES = ("Live", "Analytics", "Cache")
 
-FRESH = ("FRESH", "AGENT", "LIVE")  # answered just now: auto CLI, a subagent, or the real API (--real)
+FRESH = ("FRESH", "LIVE")  # answered just now: auto CLI or the real API (--real)
 
 
 @dataclass
@@ -64,7 +64,7 @@ class Call:
     at: float
     model: str
     api: str
-    source: str  # CACHE | FRESH | AGENT | ERROR
+    source: str  # CACHE | FRESH | LIVE | ERROR
     seconds: float
     status: int
     label: str
@@ -129,7 +129,8 @@ class Journal:
                                 " FROM calls ORDER BY at").fetchall()
         finally:
             conn.close()
-        return [Call(*row) for row in rows]
+        # Older journals recorded stand-in answers as AGENT.
+        return [Call(*row[:3], "FRESH" if row[3] == "AGENT" else row[3], *row[4:]) for row in rows]
 
 
 # --- answer cache (reads the folder the server writes) ---------------------
@@ -157,8 +158,6 @@ def standin_name(command: str) -> str:
     """Use the saved executable and an explicit model only, never the app's requested model."""
     if not isinstance(command, str):
         return "Unknown"
-    if command == "agent":
-        return "Subagent"
     try:
         argv = shlex.split(command)
     except ValueError:
@@ -632,7 +631,7 @@ _PALETTE_256 = {"text": 254, "muted": 245, "accent": 111, "ok": 149, "fresh": 17
 _PALETTE_8 = {"text": -1, "muted": -1, "accent": curses.COLOR_BLUE, "ok": curses.COLOR_GREEN,
               "fresh": curses.COLOR_YELLOW, "err": curses.COLOR_RED, "name": curses.COLOR_MAGENTA, "border": -1}
 
-WORD = {"CACHE": "replayed", "FRESH": "fresh", "AGENT": "fresh", "ERROR": "failed"}
+WORD = {"CACHE": "replayed", "FRESH": "fresh", "ERROR": "failed"}
 BUCKET = {"60 min": "min", "24 h": "15 min", "7 days": "2 h"}
 
 
@@ -831,7 +830,7 @@ def _live(win, snap: Snapshot, c: dict[str, int], meta: dict[str, str]) -> None:
         row += 1
 
     row = _title(win, row + 1, "Recent", "requested model → answering backend", c)
-    attr = {"CACHE": c["ok"], "FRESH": c["fresh"], "AGENT": c["fresh"], "ERROR": c["err"]}
+    attr = {"CACHE": c["ok"], "FRESH": c["fresh"], "ERROR": c["err"]}
     cached_backends = {entry.key: entry.answered_by for entry in snap.entries}
     recent_room = max(0, height - row - 2)
     for call in snap.recent[-recent_room:] if recent_room else ():
@@ -840,7 +839,7 @@ def _live(win, snap: Snapshot, c: dict[str, int], meta: dict[str, str]) -> None:
         x = _put(win, row, x + 1, f"{WORD.get(call.source, call.source):<9}", attr.get(call.source, c["text"]))
         x = _put(win, row, x, f"{call.seconds:>5.1f}s", c["muted"])
         backend = call.answered_by or cached_backends.get(call.key) or {
-            "LIVE": "Real API", "AGENT": "Subagent"}.get(call.source, "")
+            "LIVE": "Real API"}.get(call.source, "")
         if backend:
             x = _put(win, row, x + 2, _ellipsis(backend, min(36, usable - x - 2)), c["accent"])
         what = " ".join((snap.asked.get(call.key) or call.label).split())  # what was asked, when the cache has it

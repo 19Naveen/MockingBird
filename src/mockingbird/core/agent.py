@@ -1,6 +1,6 @@
-"""Model-spec mapping, prompt rendering and the auto/agent answer paths.
+"""Model-spec mapping, prompt rendering and the auto answer path.
 
-Both answer paths produce one validated dict: ``{"text", "tool_calls", "stop"}``,
+The auto path produces one validated dict: ``{"text", "tool_calls", "stop"}``,
 ``{"error", "status"}`` or ``{"raw": provider_response}``.
 """
 
@@ -12,40 +12,10 @@ import shutil
 import subprocess
 import sys
 import tempfile
-import time
 from pathlib import Path
 
 from ..media import attachments
 from . import state
-from .store import dirs, write
-
-ROOT = state.PROJECT_ROOT
-BRIDGE_SCRIPT = ROOT / "bridge.py"
-
-
-def wait_for_agent(api, path, req, rid):
-    with tempfile.TemporaryDirectory(prefix="media-", dir=state.DIR) as folder:
-        try:
-            req, images = attachments.prepare(req, Path(folder))
-        except attachments.InputError as e:
-            return {"error": str(e), "status": e.status}
-        return _wait_for_agent(api, path, req, rid, images)
-
-
-def _wait_for_agent(api, path, req, rid, images):
-    write(state.DIR / "queue" / f"{rid}.json", {"id": rid, "api": api, "path": path, "request": req,
-                                                "images": [str(p) for p in images]})
-    ans_path, deadline = state.DIR / "answers" / f"{rid}.json", time.time() + state.TIMEOUT
-    ans = None
-    while time.time() < deadline:
-        try:
-            ans = json.loads(ans_path.read_text())
-            break
-        except (FileNotFoundError, ValueError):  # not there yet, or mid-write by a non-atomic writer
-            time.sleep(0.2)
-    for p in (ans_path, state.DIR / "queue" / f"{rid}.json", state.DIR / "claimed" / f"{rid}.json"):
-        p.unlink(missing_ok=True)  # keep no copies of prompts once answered
-    return ans
 
 
 def _child_env():
@@ -215,18 +185,18 @@ def _set_flag(argv, flag, value=None):
 
 
 def run_auto(api, req, rid):
+    state.DIR.mkdir(parents=True, exist_ok=True)
     with state.SLOTS, tempfile.TemporaryDirectory(prefix="media-", dir=state.DIR) as folder:
         try:
             req, images = attachments.prepare(req, Path(folder))
         except attachments.InputError as e:
             return {"error": str(e), "status": e.status}
-        text, note, last = render(api, req, rid, auto=True), "", ""
+        text, note, last = render(api, req), "", ""
         for _ in range(2):  # one retry with the rejection reason, then give the app a normal API error
             prompt_file = None
             try:
                 cmd, stdin = state.AUTO, text + note
                 if "{prompt_file}" in cmd:  # CLIs that take a file, not stdin (opencode)
-                    dirs()
                     prompt_file = state.DIR / f"prompt-{rid}.md"
                     with open(prompt_file, "x", opener=lambda p, flags: os.open(p, flags, 0o600)) as f:
                         f.write(stdin)
@@ -284,25 +254,6 @@ def run_auto(api, req, rid):
         return {"error": f"auto answer rejected twice: {last}", "status": 500}
 
 
-def claim(wait=30.0):
-    dirs()
-    deadline = time.time() + wait
-    while True:
-        got = []
-        for f in sorted((state.DIR / "queue").glob("*.json")):
-            try:
-                os.rename(f, state.DIR / "claimed" / f.name)  # atomic claim; loser of a race just skips it
-            except FileNotFoundError:
-                continue
-            r = json.loads((state.DIR / "claimed" / f.name).read_text())
-            req = r["request"]
-            got.append({"id": r["id"], "api": r["api"], "model": req.get("model"), "stream": bool(req.get("stream")),
-                        "messages": len(req.get("messages", [])), "tools": len(req.get("tools", []))})
-        if got or time.time() >= deadline:
-            return got
-        time.sleep(0.3)
-
-
 PROMPT = """You are standing in for an LLM API during an automated test. An application sent the request below to the {api} API, addressed to model "{model}". Produce the reply that model would give. Nothing you say reaches a human; only the application reads it.
 
 Rules:
@@ -314,30 +265,17 @@ Rules:
 - Respect max_tokens roughly; stop sequences end the text.
 - Never mention this test, the bridge, or that you are a stand-in.
 
-{submit}
+Reply with exactly one JSON object and nothing else: no prose, no code fences.
 Shape: {{"text": "<reply, or empty>", "tool_calls": [{{"name": "<tool>", "input": {{}}}}], "stop": "end_turn" | "tool_use" | "max_tokens"}}
 If you truly cannot answer: {{"error": "<why>", "status": 500}}
 
 Request JSON:
 {request}
 """
-SUBMIT_AGENT = """When done, submit exactly one JSON object (no prose, no code fences) by piping it to:
-  python3 {script} answer {rid}
-If `answer` exits non-zero, read its message, fix the JSON, and submit again."""
-SUBMIT_AUTO = "Reply with exactly one JSON object and nothing else: no prose, no code fences."
 
 
-def render(api, req, rid, auto=False):
-    submit = SUBMIT_AUTO if auto else SUBMIT_AGENT.format(script=BRIDGE_SCRIPT, rid=rid)
-    return PROMPT.format(api=api, model=req.get("model"), submit=submit, request=json.dumps(req, indent=1))
-
-
-def prompt(rid):
-    r = json.loads((state.DIR / "claimed" / f"{rid}.json").read_text())
-    text = render(r["api"], r["request"], rid)
-    if r.get("images"):
-        text += "\nInspect only these attached images with your image viewer (numbered in order):\n" + "\n".join(r["images"])
-    return text
+def render(api, req):
+    return PROMPT.format(api=api, model=req.get("model"), request=json.dumps(req, indent=1))
 
 
 def parse_answer(text):
@@ -378,10 +316,6 @@ def parse_answer(text):
         if cost is not None and (type(cost) not in (int, float) or cost < 0):
             raise ValueError('"usage.cost_usd" must be a non-negative number')
     return ans
-
-
-def answer(rid, text):
-    write(state.DIR / "answers" / f"{rid}.json", parse_answer(text))
 
 
 def _parse_spec(spec):
@@ -521,7 +455,7 @@ def save_agent(cli):
 
 def default_agent():
     """(cli, spec, name) of the agent that answers when serve has no --model: the saved choice if it is still
-    installed, else the first one installed. None when no agent is installed (agent mode)."""
+    installed, else the first one installed. None when no agent is installed."""
     found = installed_agents()
     if not found:
         return None
@@ -541,7 +475,7 @@ def describe_default():
     """One line for install and `mockingbird agent`: what answers requests with no --model."""
     chosen = default_agent()
     if chosen is None:
-        return "No coding agent found (claude, codex or opencode). Requests wait for a subagent (agent mode)."
+        return "No coding agent found (claude, codex or opencode). Install one, pass --model or --provider, or use --auto CMD."
     cli, _, name = chosen
     saved = saved_agent()
     why = "saved choice" if saved == cli else "first one installed" + (f"; saved {saved} is not installed" if saved else "")

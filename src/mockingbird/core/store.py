@@ -12,12 +12,6 @@ from . import state
 CACHE_LOCKS = [threading.Lock() for _ in range(64)]
 
 
-def dirs():
-    for d in ("queue", "claimed", "answers"):
-        (state.DIR / d).mkdir(parents=True, exist_ok=True)
-    (state.DIR / ".gitignore").write_text("*\n")  # prompts may hold personal data: never commit them
-
-
 def write(path, obj):
     tmp = path.with_name(path.name + "." + uuid.uuid4().hex + ".tmp")
     try:
