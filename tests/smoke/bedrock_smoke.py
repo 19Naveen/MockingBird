@@ -109,7 +109,7 @@ print(json.dumps(answer))
             result = subprocess.run(
                 [
                     sys.executable,
-                    str(root / "bridge.py"),
+                    str(root / "skills" / "mockingbird" / "bridge.py"),
                     "run",
                     "--auto",
                     auto,

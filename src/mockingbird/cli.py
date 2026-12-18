@@ -66,6 +66,9 @@ from .ui import dashboard
 
 REPO = "19Naveen/MockingBird"
 ROOT = state.PROJECT_ROOT
+BRIDGE = ROOT / "bridge.py"  # installed tree
+if not BRIDGE.is_file():  # source checkout: the entry point lives beside SKILL.md
+    BRIDGE = ROOT / "skills" / "mockingbird" / "bridge.py"
 
 HOOK_DIR = Path.home() / ".mockingbird" / "hook"
 RC_FILES = (".bashrc", ".zshrc")
@@ -211,7 +214,7 @@ def run_command(args):
         server_env = {**agent._child_env(), "BRIDGE_PORT": "0", "BRIDGE_STATE": str(active)}
         try:
             bridge = subprocess.Popen(
-                [sys.executable, str(ROOT / "bridge.py"), "serve", "--plain", *options],
+                [sys.executable, str(BRIDGE), "serve", "--plain", *options],
                 env=server_env,
                 start_new_session=True,
             )

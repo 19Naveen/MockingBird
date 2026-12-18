@@ -42,7 +42,7 @@ ${C}                         __   _             __    _          __
 
 EOF
 
-FILES="SKILL.md bridge.py pyproject.toml
+FILES="skills/$NAME/SKILL.md skills/$NAME/bridge.py pyproject.toml
 src/mockingbird/__init__.py src/mockingbird/__main__.py src/mockingbird/cli.py
 src/mockingbird/core/__init__.py src/mockingbird/core/state.py src/mockingbird/core/log.py
 src/mockingbird/core/store.py src/mockingbird/core/agent.py src/mockingbird/core/answers.py
@@ -113,14 +113,15 @@ fi
 if [ -n "$SOURCE" ]; then doing "Installing files"; else doing "Downloading files"; fi
 mkdir -p "$DEST"
 for f in $FILES; do
-  mkdir -p "$DEST/$(dirname "$f")"
+  d="${f#skills/$NAME/}"   # the skill folder's files install at the top of $DEST
+  mkdir -p "$DEST/$(dirname "$d")"
   if [ -n "$SOURCE" ]; then
-    cp "$SOURCE/$f" "$DEST/$f.tmp"
-  elif ! curl -fsSL --connect-timeout 15 --max-time 120 --retry 2 "$BASE/$f" -o "$DEST/$f.tmp"; then
-    rm -f "$DEST/$f.tmp"
+    cp "$SOURCE/$f" "$DEST/$d.tmp"
+  elif ! curl -fsSL --connect-timeout 15 --max-time 120 --retry 2 "$BASE/$f" -o "$DEST/$d.tmp"; then
+    rm -f "$DEST/$d.tmp"
     fail "Couldn't download $f from GitHub. Check your connection, then run this again."
   fi
-  mv "$DEST/$f.tmp" "$DEST/$f"   # never leave a half-downloaded file in place
+  mv "$DEST/$d.tmp" "$DEST/$d"   # never leave a half-downloaded file in place
 done
 chmod +x "$DEST/bridge.py" "$DEST/uninstall.sh"
 done_ "Installed files"

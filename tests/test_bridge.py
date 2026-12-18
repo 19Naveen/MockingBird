@@ -25,7 +25,7 @@ from mockingbird.core import agent, answers, state, store
 from mockingbird.ui import dashboard
 
 ROOT = Path(__file__).resolve().parents[1]
-BRIDGE = ROOT / "bridge.py"
+BRIDGE = ROOT / "skills" / "mockingbird" / "bridge.py"
 
 # A user-level hook may already be installed and loaded by Python's .pth file. Test the checkout's copy, not that one.
 _spec = importlib.util.spec_from_file_location(

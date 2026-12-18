@@ -390,7 +390,7 @@ The optional `cost_usd` field is a non-standard CLI-reported estimate, not a pro
 
 ## Repository layout
 
-`bridge.py` is the installed entry point; it adds `src/` to `sys.path` and calls the package. The implementation lives in `src/mockingbird/`, grouped by concern:
+`skills/mockingbird/bridge.py` is the entry point and `skills/mockingbird/SKILL.md` is the skill; the installer places both at the top of `~/.agents/skills/mockingbird`. `bridge.py` adds `src/` to `sys.path` and calls the package. The implementation lives in `src/mockingbird/`, grouped by concern:
 
 | Path | Responsibility |
 | --- | --- |
@@ -405,6 +405,8 @@ The optional `cost_usd` field is a non-standard CLI-reported estimate, not a pro
 | `src/mockingbird/api/providers/` | Bedrock Converse and Gemini adapters |
 | `src/mockingbird/media/attachments.py` | Inline image, text and PDF handling |
 | `src/mockingbird/ui/dashboard.py` | Journal, analytics and live terminal dashboard |
+| `skills/mockingbird/` | `SKILL.md` and the `bridge.py` entry point, installed at the top level |
+| `docs/CHANGELOG.md` | Release notes; the tag workflow uses it as the release body |
 | `hook/mockingbird_hook.py` | Standalone opt-in hook copied into a venv or `PYTHONPATH`; not part of the package |
 
 `pyproject.toml` declares the same `src` layout and version. `hook/mockingbird_hook.py` stays outside `src/` because users copy or install it on its own. `install.sh` downloads the root entry point, `pyproject.toml`, the package files under `src/` and the hook. Tests live in `tests/`; the opt-in provider SDK checks are in `tests/smoke/`.

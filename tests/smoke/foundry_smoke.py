@@ -306,7 +306,7 @@ def main():
             result = subprocess.run(
                 [
                     sys.executable,
-                    str(Path(__file__).resolve().parents[2] / "bridge.py"),
+                    str(Path(__file__).resolve().parents[2] / "skills" / "mockingbird" / "bridge.py"),
                     "run",
                     "--auto",
                     shlex.join([sys.executable, str(fake)]),

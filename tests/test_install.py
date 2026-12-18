@@ -59,8 +59,8 @@ shutil.copyfile(source, args[args.index("-o") + 1])
                 directory.type = tarfile.DIRTYPE
                 archive.addfile(directory)
                 files = (
-                    "SKILL.md",
-                    "bridge.py",
+                    "skills/mockingbird/SKILL.md",
+                    "skills/mockingbird/bridge.py",
                     "pyproject.toml",
                     "install.sh",
                     "hook/mockingbird_hook.py",

@@ -2,7 +2,7 @@
 
 ## What this is
 
-`mockingbird` is a stdlib-only Python 3.9+ HTTP shim that stands in for Anthropic, OpenAI/Azure/Foundry, Bedrock and Gemini APIs during tests. `bridge.py` at the repository root is the installed entry point; it adds `src/` to `sys.path` and calls `mockingbird.cli.main`.
+`mockingbird` is a stdlib-only Python 3.9+ HTTP shim that stands in for Anthropic, OpenAI/Azure/Foundry, Bedrock and Gemini APIs during tests. `skills/mockingbird/bridge.py` is the entry point (`SKILL.md` lives beside it); it adds `src/` to `sys.path` and calls `mockingbird.cli.main`. `install.sh` copies the skill folder's files to the top of `~/.agents/skills/mockingbird`, next to `src/` and `hook/`, so the installed tree is flat.
 
 ## Commands
 
@@ -11,7 +11,7 @@ python3 -m unittest discover -s tests -v            # full unit suite
 python3 tests/test_bridge.py                        # one test module
 python3 tests/test_bridge.py BridgeTests.test_name  # one test
 python3 -m unittest discover -s tests -p 'test_google.py' -v
-python3 bridge.py version                           # source entry point
+python3 skills/mockingbird/bridge.py version        # source entry point
 PYTHONPATH=src python3 -m mockingbird version       # module entry point
 bash -n install.sh uninstall.sh                     # CI shell syntax check
 ```
@@ -44,7 +44,7 @@ A request enters `api/server.py`, is identified and normalized, checked in `core
 
 ## Non-obvious constraints
 
-- Keep `bridge.py`, `pyproject.toml`, `install.sh` and `uninstall.sh` at the repository root. Installs fetch the root `bridge.py`, setuptools reads `pyproject.toml` there, and `PROJECT_ROOT` assumes the root entry point. `install.sh` downloads an explicit file list, so add every new package file (including `__init__.py`) there and to the README layout table.
+- Keep `pyproject.toml`, `install.sh` and `uninstall.sh` at the repository root, and `SKILL.md` and `bridge.py` in `skills/mockingbird/`. `install.sh` lists repo paths in `FILES` and strips the `skills/mockingbird/` prefix at the destination; the installed tree must keep `SKILL.md` and `bridge.py` at its top. setuptools reads `pyproject.toml` at the root. `PROJECT_ROOT` is the checkout or installed tree; `cli.BRIDGE` and `bridge.py` handle both layouts. `install.sh` downloads an explicit file list, so add every new package file (including `__init__.py`) there and to the README layout table.
 - `state.PROJECT_ROOT` is `parents[3]` from `src/mockingbird/core/state.py`. Moving the package deeper or shallower breaks `run`, hook install, updates and selftest. Keep the `src/mockingbird/<subpackage>/` depth; `src/mockingbird/` is the package, not a second repository root.
 - `pyproject.toml` supplies the standard src layout and console script, but `install.sh` is the supported install.
 - All mutable settings live in `src/mockingbird/core/state.py`; read them through the module (`from . import state`) and patch `state` in tests, never copy values into callers.
@@ -54,5 +54,5 @@ A request enters `api/server.py`, is identified and normalized, checked in `core
 - The hook is opt-in with `MOCKINGBIRD_ENABLED=1`; never enable it implicitly. Tests that exercise hook install must patch `Path.home()` / `HOOK_DIR`, not touch real shell files. Never write requests or keys to logs or the journal. Cache entries contain prompts and answers, and `--redact` disables caching.
 - Provider smokes must stay offline and deterministic: dummy keys, local fake stand-ins, and zero fresh generations during replay. Native Bedrock/Gemini are stand-in/replay only; `--real` returns 501 by design.
 - Keep the package stdlib-only and Python 3.9-compatible. Optional SDKs belong only in smoke commands.
-- The version is duplicated in `src/mockingbird/core/state.py`, `pyproject.toml`, `install.sh`, the README badge and `SKILL.md` metadata. `update()` rejects an installer whose `VERSION` does not match the release tag. Bump them together, add release notes to `docs/CHANGELOG.md` (the tag workflow uses it as the release body), and only tag `vX.Y.Z` when a release is requested.
+- The version is duplicated in `src/mockingbird/core/state.py`, `pyproject.toml`, `install.sh`, the README badge and `skills/mockingbird/SKILL.md` metadata. `update()` rejects an installer whose `VERSION` does not match the release tag. Bump them together, add release notes to `docs/CHANGELOG.md` (the tag workflow uses it as the release body), and only tag `vX.Y.Z` when a release is requested.
 - Before every commit, from the repo root: run `uvx ruff check --fix .` then `uvx ruff format .`, fix every remaining problem by hand (a per-file ignore in `pyproject.toml` needs a reason comment), re-run both until `uvx ruff check .` and `uvx ruff format --check .` are clean, run the unit suite, then commit. Never commit unformatted code or leave ruff findings behind.
