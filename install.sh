@@ -6,7 +6,7 @@
 set -euo pipefail
 
 NAME=mockingbird
-VERSION=1.15.0
+VERSION=1.16.0
 REPO=19Naveen/MockingBird
 REPO_URL="https://github.com/$REPO"
 RAW="https://raw.githubusercontent.com/$REPO"

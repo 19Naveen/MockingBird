@@ -1,3 +1,8 @@
+# v1.16.0
+
+- **Breaking:** manual agent mode is removed. Auto mode is the only way fresh stand-in answers are produced. The `--agent` flag, `mockingbird next`/`prompt`/`answer`, the `queue`/`claimed`/`answers` folders, and the dashboard's `Subagent` labels are gone. Without an installed Claude Code, Codex or opencode CLI and without `--auto CMD`, plain `serve` exits with a clear message instead of waiting for a subagent; `--replay` and `--real` still work with no CLI installed.
+- Normal `serve` and `run` no longer create a `.llm-bridge` folder in the project. Integrated `.mockingbird.json` projects still publish `.llm-bridge/active.json` while serving, and clean it up on exit together with legacy `.gitignore` and empty queue folders. Old journal entries recorded as `AGENT` now read back as `FRESH`.
+
 # v1.15.0
 
 - `serve` and `run` accept `--provider claude|codex|opencode` alongside `--model`, e.g. `mockingbird serve --provider opencode --model 'opus[low]'`. `--provider` alone uses that CLI's default model. For opencode, a bare model name such as `opus` resolves against `opencode models`; the `[effort]` bracket is ignored for opencode. Legacy `--model` specs keep working.
