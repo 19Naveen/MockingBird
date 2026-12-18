@@ -1,4 +1,5 @@
 """Gemini Developer API and Vertex Gemini generateContent compatibility (stdlib only)."""
+
 import hashlib
 import json
 import re
@@ -86,12 +87,19 @@ def normalize(path, req):
                 content = [{"type": "text", "text": json.dumps(value, sort_keys=True)}]
                 if "parts" in result:
                     content.extend(parts(result["parts"], f"{location}.{index}"))
-                blocks.append({"type": "tool_result", "tool_use_id": result.get("id") or known_calls.get(name, name),
-                               "content": content})
+                blocks.append(
+                    {
+                        "type": "tool_result",
+                        "tool_use_id": result.get("id") or known_calls.get(name, name),
+                        "content": content,
+                    }
+                )
             elif _field(part, "fileData", "file_data") is not None:
                 raise InputError("Google fileData URIs are not fetched; send inlineData instead", 501)
             else:
-                raise InputError("unsupported Google part; send text, inlineData, functionCall or functionResponse", 501)
+                raise InputError(
+                    "unsupported Google part; send text, inlineData, functionCall or functionResponse", 501
+                )
         return blocks
 
     messages = []
@@ -100,11 +108,16 @@ def normalize(path, req):
         role = content.get("role", "user")
         if role not in ("user", "model"):
             raise InputError("Google content role must be user or model")
-        messages.append({"role": "assistant" if role == "model" else "user", "content": parts(content.get("parts", []), index)})
-    canonical = {"model": unquote(route["model"]), "messages": messages,
-                 "stream": route["method"] == "streamGenerateContent",
-                 "_google_route": urlsplit(path).path.replace(":streamGenerateContent", ":generateContent").rstrip("/"),
-                 "_google_request_hash": hashlib.sha256(json.dumps(req, sort_keys=True).encode()).hexdigest()}
+        messages.append(
+            {"role": "assistant" if role == "model" else "user", "content": parts(content.get("parts", []), index)}
+        )
+    canonical = {
+        "model": unquote(route["model"]),
+        "messages": messages,
+        "stream": route["method"] == "streamGenerateContent",
+        "_google_route": urlsplit(path).path.replace(":streamGenerateContent", ":generateContent").rstrip("/"),
+        "_google_request_hash": hashlib.sha256(json.dumps(req, sort_keys=True).encode()).hexdigest(),
+    }
     if "systemInstruction" in req or "system_instruction" in req:
         system = _object(_field(req, "systemInstruction", "system_instruction"), "systemInstruction")
         canonical["system"] = parts(system.get("parts", []), "system")
@@ -115,33 +128,52 @@ def normalize(path, req):
         tool = _object(tool, "tool")
         if set(tool) - {"functionDeclarations", "function_declarations"}:
             raise InputError("Google built-in tools are unsupported; use functionDeclarations", 501)
-        for declaration in _list(_field(tool, "functionDeclarations", "function_declarations", default=[]),
-                                 "functionDeclarations"):
+        for declaration in _list(
+            _field(tool, "functionDeclarations", "function_declarations", default=[]), "functionDeclarations"
+        ):
             declaration = _object(declaration, "function declaration")
             if not isinstance(declaration.get("name"), str):
                 raise InputError("Google function declaration needs a string name")
-            schema = _field(declaration, "parametersJsonSchema", "parameters_json_schema", "parameters",
-                            default={"type": "object", "properties": {}})
+            schema = _field(
+                declaration,
+                "parametersJsonSchema",
+                "parameters_json_schema",
+                "parameters",
+                default={"type": "object", "properties": {}},
+            )
             _object(schema, "function parameters")
-            tools.append({"name": declaration["name"], "description": declaration.get("description", ""), "input_schema": schema})
+            tools.append(
+                {"name": declaration["name"], "description": declaration.get("description", ""), "input_schema": schema}
+            )
     if tools:
         canonical["tools"] = tools
     config = _object(_field(req, "generationConfig", "generation_config", default={}), "generationConfig")
     if _field(config, "candidateCount", "candidate_count", default=1) != 1:
         raise InputError("Google stand-in mode supports candidateCount=1 only", 501)
-    for source, dest in (("maxOutputTokens", "max_tokens"), ("max_output_tokens", "max_tokens"),
-                         ("temperature", "temperature"), ("topP", "top_p"), ("top_p", "top_p"),
-                         ("topK", "top_k"), ("top_k", "top_k"),
-                         ("stopSequences", "stop_sequences"), ("stop_sequences", "stop_sequences")):
+    for source, dest in (
+        ("maxOutputTokens", "max_tokens"),
+        ("max_output_tokens", "max_tokens"),
+        ("temperature", "temperature"),
+        ("topP", "top_p"),
+        ("top_p", "top_p"),
+        ("topK", "top_k"),
+        ("top_k", "top_k"),
+        ("stopSequences", "stop_sequences"),
+        ("stop_sequences", "stop_sequences"),
+    ):
         if source in config:
             canonical[dest] = config[source]
     if _field(config, "responseMimeType", "response_mime_type") == "application/json":
         schema = _field(config, "responseJsonSchema", "response_json_schema", "responseSchema", "response_schema")
-        canonical["response_format"] = ({"type": "json_schema", "json_schema": {"name": "response", "schema": schema}}
-                                         if schema is not None else {"type": "json_object"})
+        canonical["response_format"] = (
+            {"type": "json_schema", "json_schema": {"name": "response", "schema": schema}}
+            if schema is not None
+            else {"type": "json_object"}
+        )
     tool_config = _object(_field(req, "toolConfig", "tool_config", default={}), "toolConfig")
-    calling = _object(_field(tool_config, "functionCallingConfig", "function_calling_config", default={}),
-                      "functionCallingConfig")
+    calling = _object(
+        _field(tool_config, "functionCallingConfig", "function_calling_config", default={}), "functionCallingConfig"
+    )
     mode = calling.get("mode", "AUTO")
     allowed = _field(calling, "allowedFunctionNames", "allowed_function_names", default=[])
     if not isinstance(allowed, list) or any(not isinstance(name, str) for name in allowed):
@@ -149,16 +181,29 @@ def normalize(path, req):
     if mode == "NONE":
         canonical["tool_choice"] = {"type": "none"}
     elif mode == "ANY":
-        canonical["tool_choice"] = ({"type": "tool", "name": allowed[0]} if len(allowed) == 1
-                                     else {"type": "any", "allowed_tools": allowed})
+        canonical["tool_choice"] = (
+            {"type": "tool", "name": allowed[0]} if len(allowed) == 1 else {"type": "any", "allowed_tools": allowed}
+        )
     elif mode in ("AUTO", "VALIDATED"):
         canonical["tool_choice"] = {"type": "auto"}
     else:
         raise InputError("unsupported Google function calling mode", 501)
     # Keep tuning/safety/schema options visible; hash contents separately to avoid duplicating base64 blobs.
-    canonical["google_options"] = {k: v for k, v in req.items() if k not in (
-        "contents", "systemInstruction", "system_instruction", "tools", "generationConfig", "generation_config",
-        "toolConfig", "tool_config")}
+    canonical["google_options"] = {
+        k: v
+        for k, v in req.items()
+        if k
+        not in (
+            "contents",
+            "systemInstruction",
+            "system_instruction",
+            "tools",
+            "generationConfig",
+            "generation_config",
+            "toolConfig",
+            "tool_config",
+        )
+    }
     return canonical
 
 
@@ -178,9 +223,12 @@ def response(ans, canonical_req, rid):
         metadata["cachedContentTokenCount"] = cached
     if cost is not None:
         metadata["cost_usd"] = cost
-    return {"candidates": [{"index": 0, "content": {"role": "model", "parts": content}, "finishReason": stop}],
-            "usageMetadata": metadata,
-            "modelVersion": canonical_req.get("model", "bridge"), "responseId": "bridge-" + rid}
+    return {
+        "candidates": [{"index": 0, "content": {"role": "model", "parts": content}, "finishReason": stop}],
+        "usageMetadata": metadata,
+        "modelVersion": canonical_req.get("model", "bridge"),
+        "responseId": "bridge-" + rid,
+    }
 
 
 def stream(body):
@@ -188,7 +236,18 @@ def stream(body):
 
 
 def error(status, msg):
-    name = {400: "INVALID_ARGUMENT", 401: "UNAUTHENTICATED", 403: "PERMISSION_DENIED", 404: "NOT_FOUND",
-            409: "ABORTED", 413: "RESOURCE_EXHAUSTED", 429: "RESOURCE_EXHAUSTED", 500: "INTERNAL",
-            501: "UNIMPLEMENTED", 502: "UNAVAILABLE", 503: "UNAVAILABLE", 504: "DEADLINE_EXCEEDED"}.get(status, "UNKNOWN")
+    name = {
+        400: "INVALID_ARGUMENT",
+        401: "UNAUTHENTICATED",
+        403: "PERMISSION_DENIED",
+        404: "NOT_FOUND",
+        409: "ABORTED",
+        413: "RESOURCE_EXHAUSTED",
+        429: "RESOURCE_EXHAUSTED",
+        500: "INTERNAL",
+        501: "UNIMPLEMENTED",
+        502: "UNAVAILABLE",
+        503: "UNAVAILABLE",
+        504: "DEADLINE_EXCEEDED",
+    }.get(status, "UNKNOWN")
     return {"error": {"code": status, "message": msg, "status": name}}

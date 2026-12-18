@@ -1,10 +1,10 @@
 """Normalize inline SDK attachments for the stand-in CLIs. Never fetch URLs or open caller-supplied paths."""
+
 import base64
 import binascii
 import copy
 import json
 import mimetypes
-from pathlib import Path
 import re
 import shutil
 import subprocess
@@ -46,10 +46,12 @@ def prepare(request, folder):
     request, images = copy.deepcopy(request), []
 
     def image(raw, mime):
-        valid = ((mime == "image/png" and raw.startswith(b"\x89PNG\r\n\x1a\n")) or
-                 (mime == "image/jpeg" and raw.startswith(b"\xff\xd8\xff")) or
-                 (mime == "image/gif" and raw.startswith((b"GIF87a", b"GIF89a"))) or
-                 (mime == "image/webp" and raw.startswith(b"RIFF") and raw[8:12] == b"WEBP"))
+        valid = (
+            (mime == "image/png" and raw.startswith(b"\x89PNG\r\n\x1a\n"))
+            or (mime == "image/jpeg" and raw.startswith(b"\xff\xd8\xff"))
+            or (mime == "image/gif" and raw.startswith((b"GIF87a", b"GIF89a")))
+            or (mime == "image/webp" and raw.startswith(b"RIFF") and raw[8:12] == b"WEBP")
+        )
         if not valid:
             raise InputError("unsupported image type or image bytes do not match its media type")
         if len(images) >= MAX_IMAGES:
@@ -72,15 +74,19 @@ def prepare(request, folder):
         path.chmod(0o600)
         try:
             info = subprocess.run(["pdfinfo", str(path)], capture_output=True, text=True, timeout=30, check=True)
-            count = re.search(r"^Pages:\s+(\d+)", info.stdout, re.M)
+            count = re.search(r"^Pages:\s+(\d+)", info.stdout, re.MULTILINE)
             if not count:
                 raise InputError("could not determine PDF page count")
             pages = int(count.group(1))
             if pages < 1 or pages + len(images) > MAX_IMAGES:
                 raise InputError("at most 20 images/PDF pages are supported per request", 413)
             prefix = folder / "page"
-            subprocess.run(["pdftoppm", "-png", "-scale-to", "1568", str(path), str(prefix)],
-                           capture_output=True, timeout=30, check=True)
+            subprocess.run(
+                ["pdftoppm", "-png", "-scale-to", "1568", str(path), str(prefix)],
+                capture_output=True,
+                timeout=30,
+                check=True,
+            )
             files = sorted(folder.glob("page-*.png"), key=lambda p: int(p.stem.rsplit("-", 1)[1]))
             if len(files) != pages or sum(p.stat().st_size for p in files) > MAX_BYTES:
                 raise InputError("PDF rendering is incomplete or exceeds 20 MiB", 413)
@@ -137,13 +143,19 @@ def prepare(request, folder):
                     result.append({"type": "text", "text": "[attached document]\n" + source["data"]})
                     continue
                 if source.get("type") != "base64":
-                    raise InputError("use inline base64/text sources; remote URLs and provider file IDs are unsupported", 501)
+                    raise InputError(
+                        "use inline base64/text sources; remote URLs and provider file IDs are unsupported", 501
+                    )
                 raw, mime = decode(source.get("data"), source.get("media_type", ""))
             if mime in IMAGE_EXT:
                 text = image(raw, mime)
             elif mime == "application/pdf":
                 text = pdf(raw)
-            elif mime.startswith("text/") or mime in ("application/json", "application/xml", "application/octet-stream"):
+            elif mime.startswith("text/") or mime in (
+                "application/json",
+                "application/xml",
+                "application/octet-stream",
+            ):
                 try:
                     text = "[attached document]\n" + raw.decode("utf-8")
                 except UnicodeDecodeError:
@@ -165,6 +177,16 @@ def prepare(request, folder):
 def claude_input(prompt, images):
     content = [{"type": "text", "text": prompt}]
     for path in images:
-        content.append({"type": "image", "source": {"type": "base64", "media_type": mimetypes.guess_type(path)[0],
-                                                     "data": base64.b64encode(path.read_bytes()).decode()}})
-    return json.dumps({"type": "user", "message": {"role": "user", "content": content}, "parent_tool_use_id": None}) + "\n"
+        content.append(
+            {
+                "type": "image",
+                "source": {
+                    "type": "base64",
+                    "media_type": mimetypes.guess_type(path)[0],
+                    "data": base64.b64encode(path.read_bytes()).decode(),
+                },
+            }
+        )
+    return (
+        json.dumps({"type": "user", "message": {"role": "user", "content": content}, "parent_tool_use_id": None}) + "\n"
+    )

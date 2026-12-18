@@ -1,11 +1,12 @@
-"""Bedrock Runtime Converse adapters. Stdlib only; no AWS credentials or signing needed for stand-in replies."""
+"""Bedrock Converse adapters. Stdlib only; stand-in replies need no AWS credentials or SigV4 signing."""
+
 import copy
 import hashlib
 import json
 import re
 import struct
-from urllib.parse import unquote, urlsplit
 import zlib
+from urllib.parse import unquote, urlsplit
 
 from ...media.attachments import InputError
 from ..responses import usage_counts
@@ -63,17 +64,27 @@ def _blocks(blocks, tool_result=False):
                     result.append({"type": "text", "text": "[document metadata] " + json.dumps(context)})
             result.append({"type": kind, "source": _source(value.get("source"), mime)})
         elif kind == "toolUse":
-            if not isinstance(value, dict) or not isinstance(value.get("toolUseId"), str) or not isinstance(
-                    value.get("name"), str) or not isinstance(value.get("input", {}), dict):
+            if (
+                not isinstance(value, dict)
+                or not isinstance(value.get("toolUseId"), str)
+                or not isinstance(value.get("name"), str)
+                or not isinstance(value.get("input", {}), dict)
+            ):
                 raise InputError("Bedrock toolUse needs toolUseId, name and an input object")
-            result.append({"type": "tool_use", "id": value["toolUseId"], "name": value["name"],
-                           "input": value.get("input", {})})
+            result.append(
+                {"type": "tool_use", "id": value["toolUseId"], "name": value["name"], "input": value.get("input", {})}
+            )
         elif kind == "toolResult":
             if not isinstance(value, dict) or not isinstance(value.get("toolUseId"), str):
                 raise InputError("Bedrock toolResult needs toolUseId")
-            result.append({"type": "tool_result", "tool_use_id": value["toolUseId"],
-                           "content": _blocks(value.get("content"), tool_result=True),
-                           "is_error": value.get("status") == "error"})
+            result.append(
+                {
+                    "type": "tool_result",
+                    "tool_use_id": value["toolUseId"],
+                    "content": _blocks(value.get("content"), tool_result=True),
+                    "is_error": value.get("status") == "error",
+                }
+            )
         elif kind == "cachePoint":
             continue  # cache hints do not change the content the stand-in should answer
         else:
@@ -97,8 +108,12 @@ def normalize(path, req):
     config = req.get("inferenceConfig", {})
     if not isinstance(config, dict):
         raise InputError("Bedrock inferenceConfig must be an object")
-    for source, target in (("maxTokens", "max_tokens"), ("temperature", "temperature"), ("topP", "top_p"),
-                           ("stopSequences", "stop_sequences")):
+    for source, target in (
+        ("maxTokens", "max_tokens"),
+        ("temperature", "temperature"),
+        ("topP", "top_p"),
+        ("stopSequences", "stop_sequences"),
+    ):
         if source in config:
             result[target] = config[source]
     tool_config = req.get("toolConfig", {})
@@ -113,8 +128,13 @@ def normalize(path, req):
             schema = spec.get("inputSchema", {})
             if not isinstance(schema, dict) or not isinstance(schema.get("json", {}), dict):
                 raise InputError("Bedrock tool inputSchema.json must be an object")
-            result["tools"].append({"name": spec["name"], "description": spec.get("description", ""),
-                                    "input_schema": copy.deepcopy(schema.get("json", {}))})
+            result["tools"].append(
+                {
+                    "name": spec["name"],
+                    "description": spec.get("description", ""),
+                    "input_schema": copy.deepcopy(schema.get("json", {})),
+                }
+            )
     choice = tool_config.get("toolChoice")
     if choice is not None:
         if not isinstance(choice, dict) or len(choice) != 1 or next(iter(choice)) not in ("auto", "any", "tool"):
@@ -126,8 +146,9 @@ def normalize(path, req):
                 raise InputError("Bedrock forced toolChoice needs a name")
             result["tool_choice"]["name"] = value["name"]
     # Preserve provider-specific controls in prompts and cache identity without duplicating media bytes.
-    result["bedrock_options"] = {k: copy.deepcopy(v) for k, v in req.items()
-                                 if k not in ("messages", "system", "inferenceConfig", "toolConfig")}
+    result["bedrock_options"] = {
+        k: copy.deepcopy(v) for k, v in req.items() if k not in ("messages", "system", "inferenceConfig", "toolConfig")
+    }
     result["bedrock_request_hash"] = hashlib.sha256(json.dumps(req, sort_keys=True).encode()).hexdigest()
     return result
 
@@ -149,8 +170,12 @@ def response(ans, req, rid):
         usage["cacheWriteInputTokens"] = cache_write
     if cost is not None:
         usage["cost_usd"] = cost
-    return {"output": {"message": {"role": "assistant", "content": content}}, "stopReason": STOP.get(stop, stop),
-            "usage": usage, "metrics": {"latencyMs": 0}}
+    return {
+        "output": {"message": {"role": "assistant", "content": content}},
+        "stopReason": STOP.get(stop, stop),
+        "usage": usage,
+        "metrics": {"latencyMs": 0},
+    }
 
 
 def _event(name, value):
@@ -171,21 +196,40 @@ def stream(body):
             delta = {"text": block["text"]}
         elif "toolUse" in block:
             tool = block["toolUse"]
-            events.append(_event("contentBlockStart", {"contentBlockIndex": i, "start": {
-                "toolUse": {"toolUseId": tool["toolUseId"], "name": tool["name"]}}}))
+            events.append(
+                _event(
+                    "contentBlockStart",
+                    {
+                        "contentBlockIndex": i,
+                        "start": {"toolUse": {"toolUseId": tool["toolUseId"], "name": tool["name"]}},
+                    },
+                )
+            )
             delta = {"toolUse": {"input": json.dumps(tool.get("input", {}))}}
         else:
             raise InputError("raw Bedrock streaming supports text and toolUse blocks only", 501)
         events.append(_event("contentBlockDelta", {"contentBlockIndex": i, "delta": delta}))
         events.append(_event("contentBlockStop", {"contentBlockIndex": i}))
-    events.extend([_event("messageStop", {"stopReason": body["stopReason"]}),
-                   _event("metadata", {"usage": body["usage"], "metrics": body["metrics"]})])
+    events.extend(
+        [
+            _event("messageStop", {"stopReason": body["stopReason"]}),
+            _event("metadata", {"usage": body["usage"], "metrics": body["metrics"]}),
+        ]
+    )
     return b"".join(events)
 
 
 def error(status, message):
-    kind = {400: "ValidationException", 401: "UnrecognizedClientException", 403: "AccessDeniedException",
-            409: "ConflictException", 413: "ValidationException", 429: "ThrottlingException",
-            500: "InternalServerException", 502: "ServiceUnavailableException", 503: "ServiceUnavailableException",
-            504: "ModelTimeoutException"}.get(status, "ValidationException")
+    kind = {
+        400: "ValidationException",
+        401: "UnrecognizedClientException",
+        403: "AccessDeniedException",
+        409: "ConflictException",
+        413: "ValidationException",
+        429: "ThrottlingException",
+        500: "InternalServerException",
+        502: "ServiceUnavailableException",
+        503: "ServiceUnavailableException",
+        504: "ModelTimeoutException",
+    }.get(status, "ValidationException")
     return {"__type": kind, "message": message}

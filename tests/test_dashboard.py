@@ -1,6 +1,7 @@
 import unittest
 
 import _bootstrap  # noqa: F401
+
 from mockingbird.ui import dashboard
 
 

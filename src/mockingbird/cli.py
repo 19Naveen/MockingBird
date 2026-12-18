@@ -69,12 +69,14 @@ ROOT = state.PROJECT_ROOT
 
 HOOK_DIR = Path.home() / ".mockingbird" / "hook"
 RC_FILES = (".bashrc", ".zshrc")
-RC_BLOCK = ('# >>> mockingbird >>>\n'
-            'if [ "${MOCKINGBIRD_ENABLED:-}" = 1 ]; then\n'
-            '  export PYTHONPATH="$HOME/.mockingbird/hook${PYTHONPATH:+:$PYTHONPATH}"\n'
-            'fi\n'
-            '# <<< mockingbird <<<\n')
-SITECUSTOMIZE = '''\
+RC_BLOCK = (
+    "# >>> mockingbird >>>\n"
+    'if [ "${MOCKINGBIRD_ENABLED:-}" = 1 ]; then\n'
+    '  export PYTHONPATH="$HOME/.mockingbird/hook${PYTHONPATH:+:$PYTHONPATH}"\n'
+    "fi\n"
+    "# <<< mockingbird <<<\n"
+)
+SITECUSTOMIZE = """\
 # mockingbird: loads the opt-in LLM-call hook via PYTHONPATH.
 # Remove with `mockingbird hook uninstall`.
 try:
@@ -106,12 +108,14 @@ def _chain():
 
 _chain()
 del _chain
-'''
+"""
 
 
 def configure(args, *, default_real=False):
     """Shared options for serve and the bridge subprocess started by run."""
-    import argparse, math
+    import argparse
+    import math
+
     parser = argparse.ArgumentParser(prog="mockingbird serve")
     mode = parser.add_mutually_exclusive_group()
     mode.add_argument("--model")
@@ -127,8 +131,9 @@ def configure(args, *, default_real=False):
         parser.error("--provider only with --model; it cannot be combined with --auto or --real")
     if not store.valid_replay_scope(state.REPLAY_SCOPE):
         parser.error("BRIDGE_REPLAY_SCOPE must be a 32-character lowercase hexadecimal scope")
-    state.REAL = state.REAL or opts.real or (
-        default_real and not (opts.model or opts.provider or opts.auto or state.AUTO))
+    state.REAL = (
+        state.REAL or opts.real or (default_real and not (opts.model or opts.provider or opts.auto or state.AUTO))
+    )
     state.REPLAY = state.REPLAY or opts.replay
     state.REDACT = state.REDACT or opts.redact
     legacy_destination = os.environ.get("BRIDGE_MIGRATE_LEGACY_DESTINATION", "")
@@ -159,7 +164,8 @@ def configure(args, *, default_real=False):
                 if type(status) is not int or not (200 if "body" in step else 400) <= status <= 599:
                     raise ValueError("invalid HTTP status")
                 if ("error" in step and not isinstance(step["error"], str)) or (
-                        "body" in step and (not isinstance(step["body"], str) or "error" in step)):
+                    "body" in step and (not isinstance(step["body"], str) or "error" in step)
+                ):
                     raise ValueError("body/error must be strings and cannot be combined")
         except (OSError, ValueError) as e:
             parser.error(f"invalid faults file: {e}")
@@ -176,18 +182,21 @@ def configure(args, *, default_real=False):
     if spec:
         state.AUTO = agent.auto_cmd(spec)
     if not state.REAL and not state.REPLAY and not state.AUTO:
-        sys.exit("no coding agent found (claude, codex or opencode): install one, pass --model or --provider, "
-                 "or use --auto CMD; --replay and --real need no model")
+        sys.exit(
+            "no coding agent found (claude, codex or opencode): install one, pass --model or --provider, "
+            "or use --auto CMD; --replay and --real need no model"
+        )
     return spec, opts.plain
 
 
 def run_command(args):
     """Own two process groups: a private bridge and the command under test. Never touch global hook state."""
     import tempfile
+
     if "--" not in args:
         sys.exit("usage: mockingbird run [serve options] [--hook-only] -- COMMAND ...")
     split = args.index("--")
-    options, command = args[:split], args[split + 1:]
+    options, command = args[:split], args[split + 1 :]
     hook_only = "--hook-only" in options
     options = [arg for arg in options if arg != "--hook-only"]
     if not command:
@@ -198,11 +207,14 @@ def run_command(args):
         root = Path(folder)
         active = root / "active.json"
         (root / "sitecustomize.py").write_text(SITECUSTOMIZE)
-        (root / "mockingbird_hook.py").write_text((ROOT / "mockingbird_hook.py").read_text())
+        (root / "mockingbird_hook.py").write_text((ROOT / "hook" / "mockingbird_hook.py").read_text())
         server_env = {**agent._child_env(), "BRIDGE_PORT": "0", "BRIDGE_STATE": str(active)}
         try:
-            bridge = subprocess.Popen([sys.executable, str(ROOT / "bridge.py"), "serve", "--plain", *options],
-                                      env=server_env, start_new_session=True)
+            bridge = subprocess.Popen(
+                [sys.executable, str(ROOT / "bridge.py"), "serve", "--plain", *options],
+                env=server_env,
+                start_new_session=True,
+            )
             processes.append(bridge)
             deadline = time.monotonic() + 10
             while not active.exists():
@@ -212,19 +224,44 @@ def run_command(args):
                     sys.exit("private bridge did not start within 10 seconds")
                 time.sleep(0.05)
             port = json.loads(active.read_text())["port"]
-            env = {**os.environ, "MOCKINGBIRD_ENABLED": "1", "MOCKINGBIRD_STATE": str(active),
-                   "PYTHONPATH": str(root) + os.pathsep + os.environ.get("PYTHONPATH", "")}
+            env = {
+                **os.environ,
+                "MOCKINGBIRD_ENABLED": "1",
+                "MOCKINGBIRD_STATE": str(active),
+                "PYTHONPATH": str(root) + os.pathsep + os.environ.get("PYTHONPATH", ""),
+            }
             if hook_only:
                 env["MOCKINGBIRD_REQUIRE_BRIDGE"] = "1"
             else:
                 base = f"http://127.0.0.1:{port}"
-                env.update(ANTHROPIC_BASE_URL=base, OPENAI_BASE_URL=f"{base}/v1", AZURE_OPENAI_ENDPOINT=base,
-                           ANTHROPIC_FOUNDRY_BASE_URL=f"{base}/anthropic", AZURE_AI_ENDPOINT=f"{base}/models",
-                           AZURE_INFERENCE_ENDPOINT=f"{base}/models", GOOGLE_GEMINI_BASE_URL=base,
-                           GOOGLE_VERTEX_BASE_URL=base, AWS_ENDPOINT_URL_BEDROCK_RUNTIME=base)
+                env.update(
+                    ANTHROPIC_BASE_URL=base,
+                    OPENAI_BASE_URL=f"{base}/v1",
+                    AZURE_OPENAI_ENDPOINT=base,
+                    ANTHROPIC_FOUNDRY_BASE_URL=f"{base}/anthropic",
+                    AZURE_AI_ENDPOINT=f"{base}/models",
+                    AZURE_INFERENCE_ENDPOINT=f"{base}/models",
+                    GOOGLE_GEMINI_BASE_URL=base,
+                    GOOGLE_VERTEX_BASE_URL=base,
+                    AWS_ENDPOINT_URL_BEDROCK_RUNTIME=base,
+                )
             if not state.REAL:
-                env.update({key: "bridge-dummy" for key in ("ANTHROPIC_API_KEY", "OPENAI_API_KEY", "AZURE_OPENAI_API_KEY",
-                    "ANTHROPIC_FOUNDRY_API_KEY", "GOOGLE_API_KEY", "GEMINI_API_KEY", "AWS_ACCESS_KEY_ID", "AWS_SECRET_ACCESS_KEY", "AWS_SESSION_TOKEN")})
+                env.update(
+                    {
+                        key: "bridge-dummy"
+                        for key in (
+                            "ANTHROPIC_API_KEY",
+                            "OPENAI_API_KEY",
+                            "AZURE_OPENAI_API_KEY",
+                            "ANTHROPIC_FOUNDRY_API_KEY",
+                            "GOOGLE_API_KEY",
+                            "GEMINI_API_KEY",
+                            "AWS_ACCESS_KEY_ID",
+                            "AWS_SECRET_ACCESS_KEY",
+                            "AWS_SESSION_TOKEN",
+                        )
+                    }
+                )
                 env.setdefault("AWS_DEFAULT_REGION", env.get("AWS_REGION", "us-east-1"))
                 env["AWS_EC2_METADATA_DISABLED"] = "true"
             child = subprocess.Popen(command, env=env, start_new_session=True)
@@ -301,7 +338,9 @@ def agent_command(args):
 
 def update():
     """Discover the latest release, then run the installer and payloads from that exact tag."""
-    import tempfile, urllib.request
+    import tempfile
+    import urllib.request
+
     try:
         with urllib.request.urlopen(f"https://api.github.com/repos/{REPO}/releases/latest", timeout=30) as r:
             tag = json.load(r)["tag_name"]
@@ -318,7 +357,7 @@ def update():
         sys.exit(f"could not reach GitHub ({e}). Check your connection and try again.")
     except (ValueError, KeyError, TypeError) as e:
         sys.exit(f"invalid GitHub release metadata: {e}")
-    found = re.search(r"^VERSION=(\S+)", script, re.M)
+    found = re.search(r"^VERSION=(\S+)", script, re.MULTILINE)
     if not found or found.group(1) != latest:
         sys.exit("release installer version does not match its tag")
     print(f"updating mockingbird {state.VERSION} -> {latest}")
@@ -379,17 +418,20 @@ def offer_project_hook(cwd=None, *, interactive=None):
         interactive = sys.stdin.isatty() and sys.stdout.isatty()
     if not interactive:
         return False
-    print("No mockingbird hook found for this project "
-          "(no per-venv hook, global hook, or .mockingbird.json auto_route).")
+    print(
+        "No mockingbird hook found for this project (no per-venv hook, global hook, or .mockingbird.json auto_route)."
+    )
     try:
         answer = input("Install the mockingbird hook for this project now? [y/N] ")
     except EOFError:
         print("Continuing without a hook; serve still starts.")
         return False
     if answer.strip().lower() not in ("y", "yes"):
-        print("Continuing without a hook. Serve still starts, and env-var "
-              "and auto_route routing work without a hook, or run `mockingbird install` "
-              "in the project to set it up.")
+        print(
+            "Continuing without a hook. Serve still starts, and env-var "
+            "and auto_route routing work without a hook, or run `mockingbird install` "
+            "in the project to set it up."
+        )
         return False
     pythons = project_pythons(cwd)
     if pythons:
@@ -397,8 +439,10 @@ def offer_project_hook(cwd=None, *, interactive=None):
         print(f"Run tests with: MOCKINGBIRD_ENABLED=1 {pythons[0]} -m pytest")
     else:
         hook_global("install")
-        print("Open a new terminal, then run tests with MOCKINGBIRD_ENABLED=1 "
-              "(for example: MOCKINGBIRD_ENABLED=1 python -m pytest).")
+        print(
+            "Open a new terminal, then run tests with MOCKINGBIRD_ENABLED=1 "
+            "(for example: MOCKINGBIRD_ENABLED=1 python -m pytest)."
+        )
     return True
 
 
@@ -414,35 +458,42 @@ def install_hook(args):
         hook("install", str(pythons[0]))
         print(f"Run tests with: MOCKINGBIRD_ENABLED=1 {pythons[0]} -m pytest")
     else:
-        print("No venv python found (checked $VIRTUAL_ENV, .venv, venv, env); "
-              "installing the global hook instead.")
+        print("No venv python found (checked $VIRTUAL_ENV, .venv, venv, env); installing the global hook instead.")
         hook_global("install")
-        print("Open a new terminal, then run tests with MOCKINGBIRD_ENABLED=1 "
-              "(for example: MOCKINGBIRD_ENABLED=1 python -m pytest).")
+        print(
+            "Open a new terminal, then run tests with MOCKINGBIRD_ENABLED=1 "
+            "(for example: MOCKINGBIRD_ENABLED=1 python -m pytest)."
+        )
 
 
 def hook_global(action):
     rcs = [Path.home() / f for f in RC_FILES if (Path.home() / f).exists()]
-    block = re.compile(r"\n?# >>> mockingbird >>>.*?# <<< mockingbird <<<\n", re.S)
+    block = re.compile(r"\n?# >>> mockingbird >>>.*?# <<< mockingbird <<<\n", re.DOTALL)
     if action == "install":
         HOOK_DIR.mkdir(parents=True, exist_ok=True)
-        (HOOK_DIR / "mockingbird_hook.py").write_text((ROOT / "mockingbird_hook.py").read_text())
+        (HOOK_DIR / "mockingbird_hook.py").write_text((ROOT / "hook" / "mockingbird_hook.py").read_text())
         (HOOK_DIR / "sitecustomize.py").write_text(SITECUSTOMIZE)
         for rc in rcs:
             rc.write_text(block.sub("", rc.read_text()) + "\n" + RC_BLOCK)
-        print(f"global hook installed: {HOOK_DIR}\n  PYTHONPATH line added to: {', '.join(r.name for r in rcs) or 'none found'}"
-              "\n  run tests with: MOCKINGBIRD_ENABLED=1 bash -ic 'pytest'"
-              "\n  only opted-in test processes route calls while the server runs")
+        print(
+            f"global hook installed: {HOOK_DIR}\n  PYTHONPATH line added to: {', '.join(r.name for r in rcs) or 'none found'}"
+            "\n  run tests with: MOCKINGBIRD_ENABLED=1 bash -ic 'pytest'"
+            "\n  only opted-in test processes route calls while the server runs"
+        )
     elif action == "uninstall":
         for rc in rcs:
-            rc.write_text(block.sub("", rc.read_text()))  # install added "\n" + block, so this restores the file exactly
+            rc.write_text(
+                block.sub("", rc.read_text())
+            )  # install added "\n" + block, so this restores the file exactly
         shutil.rmtree(HOOK_DIR, ignore_errors=True)
         print("global hook removed; open a new terminal")
     else:
         on_path = str(HOOK_DIR) in os.environ.get("PYTHONPATH", "").split(os.pathsep)
-        print(f"global hook: {'installed' if (HOOK_DIR / 'sitecustomize.py').exists() else 'not installed'}"
-              f"{', on PYTHONPATH' if on_path else ', not on PYTHONPATH'}"
-              f"; opt-in: {'enabled' if os.environ.get('MOCKINGBIRD_ENABLED') == '1' else 'disabled'}")
+        print(
+            f"global hook: {'installed' if (HOOK_DIR / 'sitecustomize.py').exists() else 'not installed'}"
+            f"{', on PYTHONPATH' if on_path else ', not on PYTHONPATH'}"
+            f"; opt-in: {'enabled' if os.environ.get('MOCKINGBIRD_ENABLED') == '1' else 'disabled'}"
+        )
         print(f"bridge: {'running ' + state.STATE.read_text() if state.STATE.exists() else 'stopped (real API)'}")
 
 
@@ -450,16 +501,24 @@ def hook(action, python=None):
     if python is None:
         return hook_global(action)
     try:
-        site = Path(subprocess.run([python, "-c", "import sysconfig; print(sysconfig.get_paths()['purelib'])"],
-                                   capture_output=True, text=True, check=True).stdout.strip())
+        site = Path(
+            subprocess.run(
+                [python, "-c", "import sysconfig; print(sysconfig.get_paths()['purelib'])"],
+                capture_output=True,
+                text=True,
+                check=True,
+            ).stdout.strip()
+        )
     except (OSError, subprocess.CalledProcessError) as e:
         sys.exit(f"could not run {python}: {e}")
     pth, mod = site / "mockingbird_hook.pth", site / "mockingbird_hook.py"
     if action == "install":
-        mod.write_text((ROOT / "mockingbird_hook.py").read_text())
+        mod.write_text((ROOT / "hook" / "mockingbird_hook.py").read_text())
         pth.write_text('import os; os.environ.get("MOCKINGBIRD_ENABLED") == "1" and __import__("mockingbird_hook")\n')
-        print(f"hook installed in {site}\n  MOCKINGBIRD_ENABLED=1 + bridge running -> LLM calls go to mockingbird\n"
-              f"  bridge stopped -> real API\n  never install it in a production environment")
+        print(
+            f"hook installed in {site}\n  MOCKINGBIRD_ENABLED=1 + bridge running -> LLM calls go to mockingbird\n"
+            f"  bridge stopped -> real API\n  never install it in a production environment"
+        )
     elif action == "uninstall":
         pth.unlink(missing_ok=True)
         mod.unlink(missing_ok=True)
@@ -472,8 +531,11 @@ def hook(action, python=None):
 
 def selftest():
     import sqlite3
-    import tempfile, urllib.request, urllib.error
+    import tempfile
+    import urllib.error
+    import urllib.request
     from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+
     state.DIR, state.AUTO, state.CACHE, state.QUIET = Path(tempfile.mkdtemp()), "", None, True
     state.JOURNAL = dashboard.Journal(state.DIR / "calls.db")  # never the real journal
 
@@ -503,18 +565,27 @@ def selftest():
     b = json.loads(b)
     assert s == 200 and b["stop_reason"] == "tool_use" and b["content"][0]["input"] == {"city": "Singapore"}, b
     tc = {"tool_calls": [{"name": "t", "input": {}}]}
-    assert responses.anthropic_body(tc, {"m": 1}, "a")["content"][0]["id"] == responses.anthropic_body(tc, {"m": 1}, "b")["content"][0]["id"]
+    assert (
+        responses.anthropic_body(tc, {"m": 1}, "a")["content"][0]["id"]
+        == responses.anthropic_body(tc, {"m": 1}, "b")["content"][0]["id"]
+    )
     state.AUTO = auto_reply('{"text": "hello"}')
-    s, b = post("/openai/deployments/d/chat/completions?api-version=x", {"model": "gpt", "stream": True, "messages": []})
-    assert s == 200 and '"content": "hello"' in b and '"finish_reason": "stop"' in b and b.endswith("data: [DONE]\n\n"), b
+    s, b = post(
+        "/openai/deployments/d/chat/completions?api-version=x", {"model": "gpt", "stream": True, "messages": []}
+    )
+    assert (
+        s == 200 and '"content": "hello"' in b and '"finish_reason": "stop"' in b and b.endswith("data: [DONE]\n\n")
+    ), b
     state.AUTO = auto_reply('{"error": "overloaded", "status": 529}')
     s, b = post("/v1/messages", {"model": "claude-x", "messages": []})
     assert s == 529 and "overloaded" in b, (s, b)
     assert post("/v1/embeddings", {})[0] == 501
 
     # auto mode: fake CLI that wraps its JSON in prose and reports whether it inherited the redirect
-    fake = ('import os,sys,json; sys.stdin.read(); '
-            'print("Sure! " + json.dumps({"text": "auto:" + str("ANTHROPIC_BASE_URL" in os.environ)}))')
+    fake = (
+        "import os,sys,json; sys.stdin.read(); "
+        'print("Sure! " + json.dumps({"text": "auto:" + str("ANTHROPIC_BASE_URL" in os.environ)}))'
+    )
     state.AUTO, state.CACHE = f"{sys.executable} -c {shlex.quote(fake)}", state.DIR / "cache"
     os.environ["ANTHROPIC_BASE_URL"] = url
     hi = {"model": "claude-x", "messages": [{"role": "user", "content": "hi"}]}
@@ -543,10 +614,14 @@ def selftest():
     assert store.asked_text(result) == "[tool result: shipped]", store.asked_text(result)
     # a v1.6 journal (no key column) upgrades in place
     old = sqlite3.connect(state.DIR / "old.db")
-    old.execute("CREATE TABLE calls (id INTEGER PRIMARY KEY, at REAL NOT NULL, model TEXT, api TEXT, source TEXT,"
-                " seconds REAL, status INTEGER, label TEXT, project TEXT)")
-    old.execute("INSERT INTO calls (at, model, api, source, seconds, status, label, project)"
-                " VALUES (1, 'm', 'a', 'CACHE', 0, 200, 'l', 'p')")
+    old.execute(
+        "CREATE TABLE calls (id INTEGER PRIMARY KEY, at REAL NOT NULL, model TEXT, api TEXT, source TEXT,"
+        " seconds REAL, status INTEGER, label TEXT, project TEXT)"
+    )
+    old.execute(
+        "INSERT INTO calls (at, model, api, source, seconds, status, label, project)"
+        " VALUES (1, 'm', 'a', 'CACHE', 0, 200, 'l', 'p')"
+    )
     old.commit()
     old.close()
     upgraded = dashboard.Journal(state.DIR / "old.db")
@@ -556,8 +631,9 @@ def selftest():
     srv.shutdown()
 
     # hook on/off switch: live bridge -> its port; stale file from a dead bridge or no file -> real API
-    sys.path.insert(0, str(ROOT))
+    sys.path.insert(0, str(ROOT / "hook"))
     import mockingbird_hook as hk
+
     hk.STATE = str(state.DIR / "active.json")
     assert hk.bridge_port() is None
     store.write(Path(hk.STATE), {"port": 9999, "pid": os.getpid()})
@@ -589,13 +665,16 @@ def selftest():
     # --model specs pick the right CLI: Claude plan, ChatGPT plan via Codex, or whatever opencode is set up with
     assert agent.auto_cmd("sonnet").startswith("claude -p --model sonnet --effort medium")
     assert agent.auto_cmd("codex") == state.CODEX_CMD.format(model="", effort="") and agent.auto_cmd("gpt-5[low]") == (
-        "codex exec --ephemeral --sandbox read-only -m gpt-5 -c model_reasoning_effort=low --json -")
+        "codex exec --ephemeral --sandbox read-only -m gpt-5 -c model_reasoning_effort=low --json -"
+    )
     assert agent.auto_cmd("opencode").startswith("opencode run --archived -f {prompt_file}")
     assert " -m anthropic/claude-sonnet-5-5 " in agent.auto_cmd("anthropic/claude-sonnet-5-5")
     assert _version("1.10.0") > _version("1.9.0")
     # CLIs that read a file instead of stdin get the prompt in a temp file that is removed afterwards
-    state.AUTO = (f"{sys.executable} -c 'import sys, json; t = open(sys.argv[1]).read(); "
-                  f"print(json.dumps({{\"text\": str(len(t) > 50)}}))' {{prompt_file}}")
+    state.AUTO = (
+        f"{sys.executable} -c 'import sys, json; t = open(sys.argv[1]).read(); "
+        f'print(json.dumps({{"text": str(len(t) > 50)}}))\' {{prompt_file}}'
+    )
     assert agent.run_auto("anthropic", {"model": "m", "messages": []}, "pf") == {"text": "True"}
     assert not list(state.DIR.glob("prompt-*")), "the prompt file must be deleted"
 
@@ -633,12 +712,20 @@ def selftest():
                 out = b'{"type":"error","error":{"type":"authentication_error","message":"invalid x-api-key"}}'
             elif body.get("stream"):
                 status, ctype = 200, "text/event-stream"
-                out = (b'event: content_block_delta\ndata: {"type":"content_block_delta","index":0,'
-                       b'"delta":{"type":"text_delta","text":"streamed real"}}\n\n')
+                out = (
+                    b'event: content_block_delta\ndata: {"type":"content_block_delta","index":0,'
+                    b'"delta":{"type":"text_delta","text":"streamed real"}}\n\n'
+                )
             else:
                 status, ctype = 200, "application/json"
-                out = json.dumps({"type": "message", "role": "assistant", "stop_reason": "end_turn",
-                                  "content": [{"type": "text", "text": "real answer"}]}).encode()
+                out = json.dumps(
+                    {
+                        "type": "message",
+                        "role": "assistant",
+                        "stop_reason": "end_turn",
+                        "content": [{"type": "text", "text": "real answer"}],
+                    }
+                ).encode()
             self.send_response(status)
             self.send_header("Content-Type", ctype)
             self.send_header("Content-Length", str(len(out)))
@@ -657,8 +744,11 @@ def selftest():
     threading.Thread(target=srv.serve_forever, daemon=True).start()
 
     def call(body, headers):
-        rq = urllib.request.Request(f"http://127.0.0.1:{srv.server_port}/v1/messages", json.dumps(body).encode(),
-                                    {"Content-Type": "application/json", **headers})
+        rq = urllib.request.Request(
+            f"http://127.0.0.1:{srv.server_port}/v1/messages",
+            json.dumps(body).encode(),
+            {"Content-Type": "application/json", **headers},
+        )
         try:
             with urllib.request.urlopen(rq, timeout=20) as resp:
                 return resp.status, resp.read().decode(), resp.headers.get("Content-Type")
@@ -690,7 +780,9 @@ def selftest():
     assert {e.answer for e in entries} == {"real answer", "streamed real"} and entries[0].asked == "stage 3"
     sources = [c.source for c in state.JOURNAL.calls()[journal_before:]]
     assert sources == ["LIVE", "CACHE", "LIVE", "CACHE", "ERROR", "ERROR"], sources
-    assert store.request_key(q) != store.live_key(q, "https://api.anthropic.com")  # real answers never replay stand-in ones
+    assert store.request_key(q) != store.live_key(
+        q, "https://api.anthropic.com"
+    )  # real answers never replay stand-in ones
     srv.shutdown()
     upstream.shutdown()
     del os.environ["BRIDGE_UPSTREAM_ANTHROPIC"]
@@ -698,8 +790,10 @@ def selftest():
 
     # only the providers may receive a key; Azure's per-customer hosts come from the hook
     assert server.upstream_for("anthropic", {}) == "https://api.anthropic.com"
-    assert server.upstream_for("openai", {"x-mockingbird-upstream": "https://myco.openai.azure.com"}) == \
-        "https://myco.openai.azure.com"
+    assert (
+        server.upstream_for("openai", {"x-mockingbird-upstream": "https://myco.openai.azure.com"})
+        == "https://myco.openai.azure.com"
+    )
     assert server.upstream_for("anthropic", {"x-mockingbird-upstream": "https://evil.example"}) is None
 
     class FakeURL:  # the slice of httpx.URL the hook touches
@@ -739,8 +833,11 @@ def rotate_mode(meta):
             return "Wait for active calls to finish"
         options = [("real", None, "Real API")]
         options += [(name, spec, label) for name, spec, label in agent.installed_agents()]
-        current = "real" if state.REAL else next(
-            (name for name, spec, _ in agent.installed_agents() if state.AUTO == agent.auto_cmd(spec)), None)
+        current = (
+            "real"
+            if state.REAL
+            else next((name for name, spec, _ in agent.installed_agents() if state.AUTO == agent.auto_cmd(spec)), None)
+        )
         index = next((i for i, (name, _, _) in enumerate(options) if name == current), -1)
         name, spec, label = options[(index + 1) % len(options)]
         if name != "real":
@@ -827,21 +924,32 @@ def main(argv=None):
             if live:
                 state.QUIET = True
                 threading.Thread(target=srv.serve_forever, daemon=True).start()
-                hooked = (os.environ.get("MOCKINGBIRD_ENABLED") == "1" and
-                          str(HOOK_DIR) in os.environ.get("PYTHONPATH", "").split(os.pathsep))
+                hooked = os.environ.get("MOCKINGBIRD_ENABLED") == "1" and str(HOOK_DIR) in os.environ.get(
+                    "PYTHONPATH", ""
+                ).split(os.pathsep)
                 meta = {
-                    "mode": ("offline replay" if state.REPLAY else "real API, repeats replayed" if state.REAL
-                             else agent.mode_label({"sonnet": "claude", "codex": "codex", "opencode": "opencode"}[spec])
-                             if spec in ("sonnet", "codex", "opencode")
-                             else f"{agent.spec_label(spec)} answers" if spec
-                             else "custom auto command"),
+                    "mode": (
+                        "offline replay"
+                        if state.REPLAY
+                        else "real API, repeats replayed"
+                        if state.REAL
+                        else agent.mode_label({"sonnet": "claude", "codex": "codex", "opencode": "opencode"}[spec])
+                        if spec in ("sonnet", "codex", "opencode")
+                        else f"{agent.spec_label(spec)} answers"
+                        if spec
+                        else "custom auto command"
+                    ),
                     "address": f"http://127.0.0.1:{srv.server_port}",
                     "cache": str(state.CACHE) if state.CACHE else "",
                     "hook": "on in this terminal" if hooked else "off here (env vars or per-venv hook)",
                 }
-                dashboard.run(state.JOURNAL, cache_dir=state.CACHE, meta=meta,
-                              switch_mode=lambda: rotate_mode(meta),
-                              delete_entry=lambda key: delete_cached_answer(state.CACHE, key))
+                dashboard.run(
+                    state.JOURNAL,
+                    cache_dir=state.CACHE,
+                    meta=meta,
+                    switch_mode=lambda: rotate_mode(meta),
+                    delete_entry=lambda key: delete_cached_answer(state.CACHE, key),
+                )
             else:
                 srv.serve_forever()
         except KeyboardInterrupt:

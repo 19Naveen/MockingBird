@@ -1,18 +1,19 @@
 import base64
 import importlib.util
 import json
-from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
-from pathlib import Path
 import struct
 import tempfile
 import threading
 import unittest
 import zlib
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
 
 import _bootstrap  # noqa: F401  (puts src/ on sys.path before the package imports)
+from media_fixtures import red_png
+
 from mockingbird.api.providers import bedrock
 from mockingbird.media import attachments
-from media_fixtures import red_png
 
 
 class BedrockTests(unittest.TestCase):
@@ -29,8 +30,11 @@ class BedrockTests(unittest.TestCase):
         self.assertEqual(bedrock.normalize(self.path, self.request())["model"], "us.anthropic.test:0")
 
     def test_generation_options_and_system_are_normalized(self):
-        req = self.request(system=[{"text": "Be concise"}], inferenceConfig={"maxTokens": 20, "temperature": 0.1,
-                          "topP": 0.9, "stopSequences": ["END"]}, additionalModelRequestFields={"top_k": 5})
+        req = self.request(
+            system=[{"text": "Be concise"}],
+            inferenceConfig={"maxTokens": 20, "temperature": 0.1, "topP": 0.9, "stopSequences": ["END"]},
+            additionalModelRequestFields={"top_k": 5},
+        )
         normalized = bedrock.normalize(self.path, req)
         self.assertEqual(normalized["system"], [{"type": "text", "text": "Be concise"}])
         self.assertEqual(normalized["max_tokens"], 20)
@@ -40,10 +44,38 @@ class BedrockTests(unittest.TestCase):
         self.assertTrue(bedrock.normalize(self.path + "-stream", req)["stream"])
 
     def test_tools_calls_and_results_keep_provider_data(self):
-        req = self.request(toolConfig={"tools": [{"toolSpec": {"name": "lookup", "description": "weather",
-                            "inputSchema": {"json": {"type": "object"}}}}], "toolChoice": {"tool": {"name": "lookup"}}})
-        req["messages"] += [{"role": "assistant", "content": [{"toolUse": {"toolUseId": "id-1", "name": "lookup", "input": {"city": "Paris"}}}]},
-                            {"role": "user", "content": [{"toolResult": {"toolUseId": "id-1", "status": "success", "content": [{"json": {"weather": "sunny"}}]}}]}]
+        req = self.request(
+            toolConfig={
+                "tools": [
+                    {
+                        "toolSpec": {
+                            "name": "lookup",
+                            "description": "weather",
+                            "inputSchema": {"json": {"type": "object"}},
+                        }
+                    }
+                ],
+                "toolChoice": {"tool": {"name": "lookup"}},
+            }
+        )
+        req["messages"] += [
+            {
+                "role": "assistant",
+                "content": [{"toolUse": {"toolUseId": "id-1", "name": "lookup", "input": {"city": "Paris"}}}],
+            },
+            {
+                "role": "user",
+                "content": [
+                    {
+                        "toolResult": {
+                            "toolUseId": "id-1",
+                            "status": "success",
+                            "content": [{"json": {"weather": "sunny"}}],
+                        }
+                    }
+                ],
+            },
+        ]
         normalized = bedrock.normalize(self.path, req)
         self.assertEqual(normalized["tools"][0]["input_schema"], {"type": "object"})
         self.assertEqual(normalized["tool_choice"], {"type": "tool", "name": "lookup"})
@@ -54,8 +86,12 @@ class BedrockTests(unittest.TestCase):
 
     def test_inline_images_and_documents_reach_shared_attachment_pipeline(self):
         data = base64.b64encode(red_png()).decode()
-        req = self.request([{"image": {"format": "png", "source": {"bytes": data}}},
-                            {"document": {"format": "txt", "name": "facts", "source": {"bytes": "aGVsbG8="}}}])
+        req = self.request(
+            [
+                {"image": {"format": "png", "source": {"bytes": data}}},
+                {"document": {"format": "txt", "name": "facts", "source": {"bytes": "aGVsbG8="}}},
+            ]
+        )
         normalized = bedrock.normalize(self.path, req)
         with tempfile.TemporaryDirectory() as tmp:
             clean, images = attachments.prepare(normalized, Path(tmp))
@@ -69,11 +105,13 @@ class BedrockTests(unittest.TestCase):
         self.assertNotEqual(first["bedrock_request_hash"], second["bedrock_request_hash"])
 
     def test_unsupported_refs_and_content_are_explicit_errors(self):
-        bad = [self.request([{"image": {"format": "png", "source": {"s3Location": {"uri": "s3://private/image"}}}}]),
-               self.request([{"video": {"format": "mp4"}}]),
-               self.request([{"document": {"format": "docx", "source": {"bytes": "aA=="}}}]),
-               self.request([{"text": "x", "image": {}}]),
-               self.request([{"toolUse": {"name": "lookup", "input": []}}])]
+        bad = [
+            self.request([{"image": {"format": "png", "source": {"s3Location": {"uri": "s3://private/image"}}}}]),
+            self.request([{"video": {"format": "mp4"}}]),
+            self.request([{"document": {"format": "docx", "source": {"bytes": "aA=="}}}]),
+            self.request([{"text": "x", "image": {}}]),
+            self.request([{"toolUse": {"name": "lookup", "input": []}}]),
+        ]
         for req in bad:
             with self.subTest(req=req), self.assertRaises(attachments.InputError):
                 bedrock.normalize(self.path, req)
@@ -96,8 +134,8 @@ class BedrockTests(unittest.TestCase):
             total, header_len, prelude_crc = struct.unpack(">III", wire[:12])
             self.assertGreater(total, header_len + 16)
             self.assertEqual(prelude_crc, zlib.crc32(wire[:8]))
-            self.assertEqual(struct.unpack(">I", wire[total - 4:total])[0], zlib.crc32(wire[:total - 4]))
-            json.loads(wire[12 + header_len:total - 4])
+            self.assertEqual(struct.unpack(">I", wire[total - 4 : total])[0], zlib.crc32(wire[: total - 4]))
+            json.loads(wire[12 + header_len : total - 4])
             wire = wire[total:]
             frames += 1
         self.assertEqual(frames, 5)
@@ -145,9 +183,14 @@ class BedrockSDKTests(unittest.TestCase):
 
         cls.server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
         threading.Thread(target=cls.server.serve_forever, daemon=True).start()
-        cls.client = boto3.client("bedrock-runtime", endpoint_url=f"http://127.0.0.1:{cls.server.server_port}",
-                                 region_name="us-east-1", aws_access_key_id="bridge-dummy", aws_secret_access_key="bridge-dummy",
-                                 config=Config(retries={"max_attempts": 0}, read_timeout=5))
+        cls.client = boto3.client(
+            "bedrock-runtime",
+            endpoint_url=f"http://127.0.0.1:{cls.server.server_port}",
+            region_name="us-east-1",
+            aws_access_key_id="bridge-dummy",
+            aws_secret_access_key="bridge-dummy",
+            config=Config(retries={"max_attempts": 0}, read_timeout=5),
+        )
 
     @classmethod
     def tearDownClass(cls):
@@ -165,8 +208,10 @@ class BedrockSDKTests(unittest.TestCase):
 
     def test_boto3_serializes_inline_image_and_document_bytes(self):
         request = self.request()
-        request["messages"][0]["content"] += [{"image": {"format": "png", "source": {"bytes": red_png()}}},
-            {"document": {"name": "facts", "format": "txt", "source": {"bytes": b"hello"}}}]
+        request["messages"][0]["content"] += [
+            {"image": {"format": "png", "source": {"bytes": red_png()}}},
+            {"document": {"name": "facts", "format": "txt", "source": {"bytes": b"hello"}}},
+        ]
         result = self.client.converse(**request)
         self.assertEqual(result["output"]["message"]["content"], [{"text": "hello"}])
 
@@ -180,8 +225,10 @@ class BedrockSDKTests(unittest.TestCase):
 
     def test_boto3_tool_calls_and_streamed_tool_arguments(self):
         request = self.request()
-        request["toolConfig"] = {"tools": [{"toolSpec": {"name": "lookup", "inputSchema": {"json": {"type": "object"}}}}],
-                                 "toolChoice": {"tool": {"name": "lookup"}}}
+        request["toolConfig"] = {
+            "tools": [{"toolSpec": {"name": "lookup", "inputSchema": {"json": {"type": "object"}}}}],
+            "toolChoice": {"tool": {"name": "lookup"}},
+        }
         first = self.client.converse(**request)
         call = first["output"]["message"]["content"][0]["toolUse"]
         self.assertEqual(call["input"], {"city": "Paris"})
@@ -189,8 +236,13 @@ class BedrockSDKTests(unittest.TestCase):
         self.assertEqual(events[1]["contentBlockStart"]["start"]["toolUse"]["toolUseId"], call["toolUseId"])
         self.assertEqual(json.loads(events[2]["contentBlockDelta"]["delta"]["toolUse"]["input"]), {"city": "Paris"})
         request.pop("toolConfig")
-        request["messages"] += [first["output"]["message"], {"role": "user", "content": [{"toolResult": {
-            "toolUseId": call["toolUseId"], "content": [{"text": "sunny"}]}}]}]
+        request["messages"] += [
+            first["output"]["message"],
+            {
+                "role": "user",
+                "content": [{"toolResult": {"toolUseId": call["toolUseId"], "content": [{"text": "sunny"}]}}],
+            },
+        ]
         self.assertEqual(self.client.converse(**request)["output"]["message"]["content"], [{"text": "sunny"}])
 
     def test_boto3_throttle_errors_use_native_exception_type(self):

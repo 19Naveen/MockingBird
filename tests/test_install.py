@@ -13,15 +13,15 @@ ARCHIVE = "https://codeload.github.com/19Naveen/MockingBird/tar.gz/refs"
 
 
 def install_env(home):
-    env = {k: v for k, v in os.environ.items() if not k.startswith(("MOCKINGBIRD_", "BRIDGE_"))
-           and k != "PYTHONPATH"}
+    env = {k: v for k, v in os.environ.items() if not k.startswith(("MOCKINGBIRD_", "BRIDGE_")) and k != "PYTHONPATH"}
     env.update(HOME=str(home), XDG_STATE_HOME=str(home / "state"))
     return env
 
 
 def install(env):
-    return subprocess.run(["bash", "install.sh"], cwd=ROOT, env=env, stdin=subprocess.DEVNULL,
-                          capture_output=True, text=True, timeout=20)
+    return subprocess.run(
+        ["bash", "install.sh"], cwd=ROOT, env=env, stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=20
+    )
 
 
 @unittest.skipUnless(shutil.which("bash"), "installer requires bash")
@@ -58,8 +58,15 @@ shutil.copyfile(source, args[args.index("-o") + 1])
                 directory = tarfile.TarInfo("MockingBird-test")
                 directory.type = tarfile.DIRTYPE
                 archive.addfile(directory)
-                files = ("SKILL.md", "bridge.py", "pyproject.toml", "install.sh",
-                         "mockingbird_hook.py", "uninstall.sh", "LICENSE")
+                files = (
+                    "SKILL.md",
+                    "bridge.py",
+                    "pyproject.toml",
+                    "install.sh",
+                    "hook/mockingbird_hook.py",
+                    "uninstall.sh",
+                    "LICENSE",
+                )
                 for path in [*(ROOT / name for name in files), *(ROOT / "src").rglob("*.py")]:
                     archive.add(path, "MockingBird-test/" + path.relative_to(ROOT).as_posix())
         env = install_env(home)
@@ -168,8 +175,15 @@ shutil.copyfile(source, args[args.index("-o") + 1])
             self.assertTrue(link.is_symlink())
             self.assertEqual(os.readlink(link), str(dest))
             self.assertTrue((link / "SKILL.md").is_file())
-            result = subprocess.run(["bash", "uninstall.sh", "--yes"], cwd=ROOT, env=env,
-                                    stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=20)
+            result = subprocess.run(
+                ["bash", "uninstall.sh", "--yes"],
+                cwd=ROOT,
+                env=env,
+                stdin=subprocess.DEVNULL,
+                capture_output=True,
+                text=True,
+                timeout=20,
+            )
             self.assertEqual(result.returncode, 0, result.stderr)
             self.assertFalse(link.is_symlink())
             self.assertFalse(link.exists())

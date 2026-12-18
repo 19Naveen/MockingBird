@@ -1,16 +1,18 @@
 """Foundry uses the existing OpenAI/Anthropic wire formats; no second response adapter is needed."""
-import json
+
 import hashlib
+import json
 import os
-from pathlib import Path
 import tempfile
 import threading
 import unittest
-from unittest.mock import patch
 import urllib.error
 import urllib.request
+from pathlib import Path
+from unittest.mock import patch
 
 import _bootstrap  # noqa: F401  (puts src/ on sys.path before the package imports)
+
 from mockingbird import cli
 from mockingbird.api import server
 from mockingbird.api.providers import bedrock, google
@@ -23,9 +25,21 @@ class FoundryTests(unittest.TestCase):
         self.tmp = tempfile.TemporaryDirectory()
         self.addCleanup(self.tmp.cleanup)
         root = Path(self.tmp.name)
-        self.settings = patch.multiple(state, DIR=root, CACHE=root / "cache", AUTO="fake-foundry",
-                                       REAL=False, REPLAY=False, REDACT=False, NAMESPACE="", FAULTS=[],
-                                       QUIET=True, JOURNAL=None, LEGACY_DESTINATION=None, REPLAY_SCOPE="")
+        self.settings = patch.multiple(
+            state,
+            DIR=root,
+            CACHE=root / "cache",
+            AUTO="fake-foundry",
+            REAL=False,
+            REPLAY=False,
+            REDACT=False,
+            NAMESPACE="",
+            FAULTS=[],
+            QUIET=True,
+            JOURNAL=None,
+            LEGACY_DESTINATION=None,
+            REPLAY_SCOPE="",
+        )
         self.settings.start()
         self.addCleanup(self.settings.stop)
         self.server = server.serve(0)
@@ -35,8 +49,9 @@ class FoundryTests(unittest.TestCase):
         self.url = f"http://127.0.0.1:{self.server.server_port}"
 
     def post(self, path, body, headers=None):
-        request = urllib.request.Request(self.url + path, json.dumps(body).encode(),
-                                         {"Content-Type": "application/json", **(headers or {})})
+        request = urllib.request.Request(
+            self.url + path, json.dumps(body).encode(), {"Content-Type": "application/json", **(headers or {})}
+        )
         with urllib.request.urlopen(request, timeout=5) as response:
             return response.headers.get("Content-Type"), response.read().decode()
 
@@ -49,8 +64,11 @@ class FoundryTests(unittest.TestCase):
         def text(headers, request=body):
             return json.loads(self.post(path, request, headers)[1])["output"][0]["content"][0]["text"]
 
-        with patch.object(agent, "run_auto", side_effect=[
-                {"text": "a"}, {"text": "b"}, {"text": "changed"}, {"text": "other backend"}]) as auto:
+        with patch.object(
+            agent,
+            "run_auto",
+            side_effect=[{"text": "a"}, {"text": "b"}, {"text": "changed"}, {"text": "other backend"}],
+        ) as auto:
             self.assertEqual(text(headers_a), "a")
             self.assertEqual(text({**headers_a, "api-key": "rotated-secret"}), "a")
             self.assertEqual(text(headers_b), "b")
@@ -111,8 +129,10 @@ class FoundryTests(unittest.TestCase):
         state.CACHE.mkdir()
         store.write(state.CACHE / (old_key + ".json"), {"answer": {"text": "old"}})
         state.REPLAY = True
-        with patch.object(agent, "run_auto", side_effect=AssertionError("offline")), self.assertRaises(
-                urllib.error.HTTPError) as error:
+        with (
+            patch.object(agent, "run_auto", side_effect=AssertionError("offline")),
+            self.assertRaises(urllib.error.HTTPError) as error,
+        ):
             self.post("/v1/chat/completions", body)
         self.assertEqual(error.exception.code, 409)
         error.exception.close()
@@ -120,8 +140,11 @@ class FoundryTests(unittest.TestCase):
     def test_opt_in_migrates_only_consented_destination_offline(self):
         body = {"model": "same", "messages": [{"role": "user", "content": "hello"}]}
         path = "/openai/deployments/a/chat/completions?api-version=2024-06-01"
-        destination = {"origin": "https://a.openai.azure.com", "path": "/openai/deployments/a/chat/completions",
-                       "api_version": "2024-06-01"}
+        destination = {
+            "origin": "https://a.openai.azure.com",
+            "path": "/openai/deployments/a/chat/completions",
+            "api_version": "2024-06-01",
+        }
         headers = {"x-mockingbird-upstream": destination["origin"], "api-key": "secret-credential"}
         old_identity = json.dumps(["openai", state.AUTO, state.NAMESPACE, store.req_key(body)])
         old_key = hashlib.sha256(old_identity.encode()).hexdigest()
@@ -130,8 +153,10 @@ class FoundryTests(unittest.TestCase):
         old_bytes = b'{"meta":{"api":"openai","backend":"fake-foundry","namespace":""},"answer":{"text":"legacy"}}'
         old_file.write_bytes(old_bytes)
         state.REPLAY = True
-        with patch.object(agent, "run_auto", side_effect=AssertionError("must remain offline")), patch.object(
-                server, "forward", side_effect=AssertionError("must remain offline")):
+        with (
+            patch.object(agent, "run_auto", side_effect=AssertionError("must remain offline")),
+            patch.object(server, "forward", side_effect=AssertionError("must remain offline")),
+        ):
             with self.assertRaises(urllib.error.HTTPError) as error:
                 self.post(path, body, headers)
             self.assertEqual(error.exception.code, 409)
@@ -144,8 +169,10 @@ class FoundryTests(unittest.TestCase):
                 self.post(path, body, wrong)
             self.assertEqual(error.exception.code, 409)
             error.exception.close()
-            for other_path in ("/openai/deployments/b/chat/completions?api-version=2024-06-01",
-                               "/openai/deployments/a/chat/completions?api-version=2025-01-01"):
+            for other_path in (
+                "/openai/deployments/b/chat/completions?api-version=2024-06-01",
+                "/openai/deployments/a/chat/completions?api-version=2025-01-01",
+            ):
                 with self.assertRaises(urllib.error.HTTPError) as error:
                     self.post(other_path, body, headers)
                 self.assertEqual(error.exception.code, 409)
@@ -159,7 +186,9 @@ class FoundryTests(unittest.TestCase):
             new_file = (files - {old_file}).pop()
             self.assertNotIn("secret-credential", new_file.read_text())
             state.LEGACY_DESTINATION = None
-            self.assertEqual(json.loads(self.post(path, body, headers)[1])["choices"][0]["message"]["content"], "legacy")
+            self.assertEqual(
+                json.loads(self.post(path, body, headers)[1])["choices"][0]["message"]["content"], "legacy"
+            )
 
     def test_legacy_migration_does_not_replace_concurrent_new_fixture(self):
         body = {"model": "same", "messages": [{"role": "user", "content": "hello"}]}
@@ -175,8 +204,10 @@ class FoundryTests(unittest.TestCase):
             store.write(Path(target), {"meta": {}, "answer": {"text": "newer"}})
             raise FileExistsError()
 
-        with patch("mockingbird.core.store.os.link", side_effect=concurrent_writer), patch.object(
-                agent, "run_auto", side_effect=AssertionError("must remain offline")):
+        with (
+            patch("mockingbird.core.store.os.link", side_effect=concurrent_writer),
+            patch.object(agent, "run_auto", side_effect=AssertionError("must remain offline")),
+        ):
             reply = json.loads(self.post(path, body)[1])
         self.assertEqual(reply["choices"][0]["message"]["content"], "newer")
         self.assertFalse(list(state.CACHE.glob("*.tmp")))
@@ -206,8 +237,10 @@ class FoundryTests(unittest.TestCase):
         store.write(old_file, {"meta": {}, "answer": {"text": "legacy"}})
         original = old_file.read_bytes()
         state.REPLAY = True
-        with patch.object(agent, "run_auto", side_effect=AssertionError("must remain offline")), patch.object(
-                server, "forward", side_effect=AssertionError("must remain offline")):
+        with (
+            patch.object(agent, "run_auto", side_effect=AssertionError("must remain offline")),
+            patch.object(server, "forward", side_effect=AssertionError("must remain offline")),
+        ):
             with self.assertRaises(urllib.error.HTTPError) as error:
                 self.post(path, body)
             self.assertEqual(error.exception.code, 409)
@@ -235,8 +268,10 @@ class FoundryTests(unittest.TestCase):
         store.write(old_file, {"meta": {}, "answer": {"text": "legacy"}})
         original = old_file.read_bytes()
         state.REPLAY = True
-        with patch.object(agent, "run_auto", side_effect=AssertionError("must remain offline")), patch.object(
-                server, "forward", side_effect=AssertionError("must remain offline")):
+        with (
+            patch.object(agent, "run_auto", side_effect=AssertionError("must remain offline")),
+            patch.object(server, "forward", side_effect=AssertionError("must remain offline")),
+        ):
             with self.assertRaises(urllib.error.HTTPError) as error:
                 self.post(path, body)
             self.assertEqual(error.exception.code, 409)
@@ -255,20 +290,36 @@ class FoundryTests(unittest.TestCase):
     def test_legacy_migration_rejects_unsafe_config_and_conflicting_metadata(self):
         path = "/v1/chat/completions"
         good = {"origin": "https://api.openai.com", "path": path, "api_version": ""}
-        for bad in ({**good, "origin": "https://user:secret@api.openai.com"},
-                    {**good, "origin": False}, {"path": path, "api_version": ""},
-                    {**good, "path": path + "?key=secret"}, {**good, "api_version": "secret?key=bad"}):
-            with self.subTest(bad=bad), patch.dict(os.environ, {"BRIDGE_MIGRATE_LEGACY_DESTINATION": json.dumps(bad)}), \
-                    self.assertRaises(SystemExit):
+        for bad in (
+            {**good, "origin": "https://user:secret@api.openai.com"},
+            {**good, "origin": False},
+            {"path": path, "api_version": ""},
+            {**good, "path": path + "?key=secret"},
+            {**good, "api_version": "secret?key=bad"},
+        ):
+            with (
+                self.subTest(bad=bad),
+                patch.dict(os.environ, {"BRIDGE_MIGRATE_LEGACY_DESTINATION": json.dumps(bad)}),
+                self.assertRaises(SystemExit),
+            ):
                 cli.configure(["--replay"])
-        with patch.object(state, "REPLAY", False), patch.dict(
-                os.environ, {"BRIDGE_MIGRATE_LEGACY_DESTINATION": json.dumps(good)}), self.assertRaises(SystemExit):
+        with (
+            patch.object(state, "REPLAY", False),
+            patch.dict(os.environ, {"BRIDGE_MIGRATE_LEGACY_DESTINATION": json.dumps(good)}),
+            self.assertRaises(SystemExit),
+        ):
             cli.configure([])
-        with patch.object(state, "REAL", True), patch.dict(
-                os.environ, {"BRIDGE_MIGRATE_LEGACY_DESTINATION": json.dumps(good)}), self.assertRaises(SystemExit):
+        with (
+            patch.object(state, "REAL", True),
+            patch.dict(os.environ, {"BRIDGE_MIGRATE_LEGACY_DESTINATION": json.dumps(good)}),
+            self.assertRaises(SystemExit),
+        ):
             cli.configure(["--replay"])
-        with patch.object(state, "REPLAY_SCOPE", "a" * 32), patch.dict(
-                os.environ, {"BRIDGE_MIGRATE_LEGACY_DESTINATION": json.dumps(good)}), self.assertRaises(SystemExit):
+        with (
+            patch.object(state, "REPLAY_SCOPE", "a" * 32),
+            patch.dict(os.environ, {"BRIDGE_MIGRATE_LEGACY_DESTINATION": json.dumps(good)}),
+            self.assertRaises(SystemExit),
+        ):
             cli.configure(["--replay"])
 
         body = {"model": "same", "messages": [{"role": "user", "content": "hello"}]}
@@ -301,8 +352,10 @@ class FoundryTests(unittest.TestCase):
 
         body = {"model": "same", "messages": [{"role": "user", "content": "hello"}]}
         headers = {"x-mockingbird-upstream": "https://a.openai.azure.com"}
-        with patch.object(agent, "run_auto", return_value={"text": "saved"}), patch.object(
-                state.JOURNAL, "record", side_effect=finish):
+        with (
+            patch.object(agent, "run_auto", return_value={"text": "saved"}),
+            patch.object(state.JOURNAL, "record", side_effect=finish),
+        ):
             self.post("/v1/chat/completions", body, headers)
             self.assertTrue(recorded.wait(5))
         call = state.JOURNAL.calls()[0]
@@ -310,8 +363,11 @@ class FoundryTests(unittest.TestCase):
 
     def test_foundry_chat_prefixes_use_existing_openai_response(self):
         body = {"model": "deployed-model", "messages": [{"role": "user", "content": "hello"}]}
-        paths = ("/models/chat/completions?api-version=2024-05-01-preview", "/openai/v1/chat/completions",
-                 "/openai/deployments/deployed-model/chat/completions?api-version=2024-06-01")
+        paths = (
+            "/models/chat/completions?api-version=2024-05-01-preview",
+            "/openai/v1/chat/completions",
+            "/openai/deployments/deployed-model/chat/completions?api-version=2024-06-01",
+        )
         with patch.object(agent, "run_auto", return_value={"text": "hello"}):
             for path in paths:
                 with self.subTest(path=path):
@@ -323,12 +379,28 @@ class FoundryTests(unittest.TestCase):
                     self.assertEqual(reply["usage"]["total_tokens"], 0)
 
     def test_foundry_chat_streamed_tools_use_openai_events(self):
-        body = {"model": "deployed-model", "stream": True, "messages": [], "tools": [{"type": "function", "function": {
-            "name": "lookup", "parameters": {"type": "object", "properties": {"city": {"type": "string"}}}}}]}
-        with patch.object(agent, "run_auto", return_value={"tool_calls": [{"name": "lookup", "input": {"city": "Paris"}}]}):
+        body = {
+            "model": "deployed-model",
+            "stream": True,
+            "messages": [],
+            "tools": [
+                {
+                    "type": "function",
+                    "function": {
+                        "name": "lookup",
+                        "parameters": {"type": "object", "properties": {"city": {"type": "string"}}},
+                    },
+                }
+            ],
+        }
+        with patch.object(
+            agent, "run_auto", return_value={"tool_calls": [{"name": "lookup", "input": {"city": "Paris"}}]}
+        ):
             content_type, data = self.post("/models/chat/completions?api-version=2024-05-01-preview", body)
         self.assertEqual(content_type, "text/event-stream")
-        chunks = [json.loads(line[6:]) for line in data.splitlines() if line.startswith("data: ") and line != "data: [DONE]"]
+        chunks = [
+            json.loads(line[6:]) for line in data.splitlines() if line.startswith("data: ") and line != "data: [DONE]"
+        ]
         call = chunks[0]["choices"][0]["delta"]["tool_calls"][0]
         self.assertEqual(call["function"]["name"], "lookup")
         self.assertEqual(json.loads(call["function"]["arguments"]), {"city": "Paris"})
@@ -348,8 +420,10 @@ class FoundryTests(unittest.TestCase):
         body = {"model": "claude", "max_tokens": 64, "messages": [{"role": "user", "content": "hello"}]}
         good = {"x-mockingbird-upstream": "https://example.services.ai.azure.com"}
         bad = {"x-mockingbird-upstream": "https://example.services.ai.azure.com.evil.example"}
-        with patch.object(state, "PROJECT_SESSION", "project"), patch.object(
-                agent, "run_auto", return_value={"text": "hello"}):
+        with (
+            patch.object(state, "PROJECT_SESSION", "project"),
+            patch.object(agent, "run_auto", return_value={"text": "hello"}),
+        ):
             reply = json.loads(self.post("/anthropic/v1/messages", body, good)[1])
             self.assertEqual(reply["content"][0]["text"], "hello")
             with self.assertRaises(urllib.error.HTTPError) as error:
@@ -371,11 +445,19 @@ class FoundryTests(unittest.TestCase):
             error.exception.close()
 
     def test_foundry_real_upstream_hosts_are_allowed_without_accepting_spoofs(self):
-        for host in ("example.services.ai.azure.com", "deployment.eastus2.models.ai.azure.com", "models.inference.ai.azure.com"):
+        for host in (
+            "example.services.ai.azure.com",
+            "deployment.eastus2.models.ai.azure.com",
+            "models.inference.ai.azure.com",
+        ):
             with self.subTest(host=host):
                 endpoint = "https://" + host
                 self.assertEqual(server.upstream_for("openai", {"x-mockingbird-upstream": endpoint}), endpoint)
-        self.assertIsNone(server.upstream_for("openai", {"x-mockingbird-upstream": "https://example.services.ai.azure.com.evil.example"}))
+        self.assertIsNone(
+            server.upstream_for(
+                "openai", {"x-mockingbird-upstream": "https://example.services.ai.azure.com.evil.example"}
+            )
+        )
 
 
 if __name__ == "__main__":

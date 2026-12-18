@@ -24,21 +24,40 @@ PROJECT = Path.cwd().name  # the folder the server runs in, shown per call
 PROJECT_SESSION = ""  # nonempty when the app discovers the bridge through its project
 QUIET = False  # True while the dashboard owns the terminal
 
-CLAUDE_CMD = ('claude -p --model {m} --effort {e} --tools "" --system-prompt "You stand in for an LLM API. '
-              'Follow the instructions in the user message exactly." --strict-mcp-config --disable-slash-commands '
-              '--no-session-persistence --output-format json')
+CLAUDE_CMD = (
+    'claude -p --model {m} --effort {e} --tools "" --system-prompt "You stand in for an LLM API. '
+    'Follow the instructions in the user message exactly." --strict-mcp-config --disable-slash-commands '
+    "--no-session-persistence --output-format json"
+)
 # Codex: prompt on stdin ("-"). Without -m it uses the model in your Codex config (your ChatGPT plan).
 CODEX_CMD = "codex exec --ephemeral --sandbox read-only{model}{effort} --json -"
 # opencode takes the message as an argument, not stdin, so the prompt goes in a file it attaches.
 # Without -m it uses the default model in your opencode config (any provider you set up there).
-OPENCODE_CMD = ('opencode run --archived{model} -f {{prompt_file}} --format json '
-                '"Follow the instructions in the attached file exactly. Reply with only the JSON object it asks for."')
+OPENCODE_CMD = (
+    "opencode run --archived{model} -f {{prompt_file}} --format json "
+    '"Follow the instructions in the attached file exactly. Reply with only the JSON object it asks for."'
+)
 # Environment variables a child CLI must not inherit while they point back at this bridge.
-REDIRECT_VARS = ("ANTHROPIC_BASE_URL", "OPENAI_BASE_URL", "AZURE_OPENAI_ENDPOINT",
-                 "ANTHROPIC_FOUNDRY_BASE_URL", "ANTHROPIC_FOUNDRY_API_KEY", "AZURE_AI_ENDPOINT", "AZURE_INFERENCE_ENDPOINT",
-                 "GOOGLE_GEMINI_BASE_URL", "GOOGLE_VERTEX_BASE_URL", "GOOGLE_API_KEY", "GEMINI_API_KEY",
-                 "AWS_ENDPOINT_URL_BEDROCK_RUNTIME", "AWS_ACCESS_KEY_ID", "AWS_SECRET_ACCESS_KEY", "AWS_SESSION_TOKEN",
-                 "ANTHROPIC_API_KEY", "OPENAI_API_KEY", "AZURE_OPENAI_API_KEY")
+REDIRECT_VARS = (
+    "ANTHROPIC_BASE_URL",
+    "OPENAI_BASE_URL",
+    "AZURE_OPENAI_ENDPOINT",
+    "ANTHROPIC_FOUNDRY_BASE_URL",
+    "ANTHROPIC_FOUNDRY_API_KEY",
+    "AZURE_AI_ENDPOINT",
+    "AZURE_INFERENCE_ENDPOINT",
+    "GOOGLE_GEMINI_BASE_URL",
+    "GOOGLE_VERTEX_BASE_URL",
+    "GOOGLE_API_KEY",
+    "GEMINI_API_KEY",
+    "AWS_ENDPOINT_URL_BEDROCK_RUNTIME",
+    "AWS_ACCESS_KEY_ID",
+    "AWS_SECRET_ACCESS_KEY",
+    "AWS_SESSION_TOKEN",
+    "ANTHROPIC_API_KEY",
+    "OPENAI_API_KEY",
+    "AZURE_OPENAI_API_KEY",
+)
 
 STATE = Path(os.environ.get("BRIDGE_STATE", str(Path.home() / ".mockingbird" / "active.json")))
 # Scratch folder for temporary prompt and media files (no queue).

@@ -28,9 +28,12 @@ def _child_env():
             return url.hostname in ("127.0.0.1", "localhost", "::1") and url.port in state.BRIDGE_PORTS
         except ValueError:
             return False
-    return {k: v for k, v in os.environ.items()
-            if k != "MOCKINGBIRD_ENABLED" and
-            not (k in state.REDIRECT_VARS and (redirected(v) or v == "bridge-dummy"))}
+
+    return {
+        k: v
+        for k, v in os.environ.items()
+        if k != "MOCKINGBIRD_ENABLED" and not (k in state.REDIRECT_VARS and (redirected(v) or v == "bridge-dummy"))
+    }
 
 
 class CliError(RuntimeError):
@@ -67,8 +70,12 @@ def _count(value, name, integer=True):
 
 def _usage(prompt=0, completion=0, cached=0, cache_write=0, cost=None):
     """Provider-neutral counts. Anthropic excludes cached tokens from input_tokens; the rest include them."""
-    usage = {"prompt_tokens": _count(prompt, "prompt_tokens"), "completion_tokens": _count(completion, "completion_tokens"),
-             "cached_tokens": _count(cached, "cached_tokens"), "cache_write_tokens": _count(cache_write, "cache_write_tokens")}
+    usage = {
+        "prompt_tokens": _count(prompt, "prompt_tokens"),
+        "completion_tokens": _count(completion, "completion_tokens"),
+        "cached_tokens": _count(cached, "cached_tokens"),
+        "cache_write_tokens": _count(cache_write, "cache_write_tokens"),
+    }
     if cost is not None:
         usage["cost_usd"] = _count(cost, "cost_usd", integer=False)
     return usage
@@ -96,12 +103,14 @@ def claude_output(stdout):
         if not isinstance(raw, dict):
             raise ValueError("claude usage must be an object")
         return result, _usage(
-            prompt=_count(raw.get("input_tokens"), "input_tokens") + _count(raw.get("cache_creation_input_tokens"), "cache_creation_input_tokens") +
-                   _count(raw.get("cache_read_input_tokens"), "cache_read_input_tokens"),
+            prompt=_count(raw.get("input_tokens"), "input_tokens")
+            + _count(raw.get("cache_creation_input_tokens"), "cache_creation_input_tokens")
+            + _count(raw.get("cache_read_input_tokens"), "cache_read_input_tokens"),
             completion=_count(raw.get("output_tokens"), "output_tokens"),
             cached=_count(raw.get("cache_read_input_tokens"), "cache_read_input_tokens"),
             cache_write=_count(raw.get("cache_creation_input_tokens"), "cache_creation_input_tokens"),
-            cost=event.get("total_cost_usd"))
+            cost=event.get("total_cost_usd"),
+        )
     return None
 
 
@@ -118,10 +127,12 @@ def codex_output(stdout):
             raw = event.get("usage") or {}
             if not isinstance(raw, dict):
                 raise ValueError("codex usage must be an object")
-            usage = _usage(prompt=_count(raw.get("input_tokens"), "input_tokens"),
-                           completion=_count(raw.get("output_tokens"), "output_tokens"),
-                           cached=_count(raw.get("cached_input_tokens"), "cached_input_tokens"),
-                           cache_write=_count(raw.get("cache_write_input_tokens"), "cache_write_input_tokens"))
+            usage = _usage(
+                prompt=_count(raw.get("input_tokens"), "input_tokens"),
+                completion=_count(raw.get("output_tokens"), "output_tokens"),
+                cached=_count(raw.get("cached_input_tokens"), "cached_input_tokens"),
+                cache_write=_count(raw.get("cache_write_input_tokens"), "cache_write_input_tokens"),
+            )
         elif kind == "error":
             error = event.get("error")
             message = error.get("message") if isinstance(error, dict) else error
@@ -214,9 +225,13 @@ def run_auto(api, req, rid):
                         _set_flag(argv, "--verbose")
                         stdin = attachments.claude_input(stdin, images)
                     else:
-                        return {"error": "image input supports the built-in claude, codex and opencode commands", "status": 501}
-                out = subprocess.run(argv, input=stdin, capture_output=True, text=True,
-                                     timeout=state.TIMEOUT, env=_child_env())
+                        return {
+                            "error": "image input supports the built-in claude, codex and opencode commands",
+                            "status": 501,
+                        }
+                out = subprocess.run(
+                    argv, input=stdin, capture_output=True, text=True, timeout=state.TIMEOUT, env=_child_env()
+                )
             except subprocess.TimeoutExpired:
                 return {"error": f"auto command gave no answer within {state.TIMEOUT:.0f}s", "status": 504}
             except OSError as e:
@@ -227,14 +242,26 @@ def run_auto(api, req, rid):
             if out.returncode != 0:
                 return {"error": f"auto command exited {out.returncode}: {out.stderr.strip()[-300:]}", "status": 502}
             try:
-                structured = ((cli == "claude" and "--output-format" in argv
-                               and argv.index("--output-format") + 1 < len(argv)
-                               and argv[argv.index("--output-format") + 1] in ("json", "stream-json"))
-                              or (cli == "codex" and "--json" in argv)
-                              or (cli == "opencode" and "--format" in argv
-                                  and argv.index("--format") + 1 < len(argv)
-                                  and argv[argv.index("--format") + 1] == "json"))
-                parser = {"claude": claude_output, "codex": codex_output, "opencode": opencode_output}.get(cli) if structured else None
+                structured = (
+                    (
+                        cli == "claude"
+                        and "--output-format" in argv
+                        and argv.index("--output-format") + 1 < len(argv)
+                        and argv[argv.index("--output-format") + 1] in ("json", "stream-json")
+                    )
+                    or (cli == "codex" and "--json" in argv)
+                    or (
+                        cli == "opencode"
+                        and "--format" in argv
+                        and argv.index("--format") + 1 < len(argv)
+                        and argv[argv.index("--format") + 1] == "json"
+                    )
+                )
+                parser = (
+                    {"claude": claude_output, "codex": codex_output, "opencode": opencode_output}.get(cli)
+                    if structured
+                    else None
+                )
                 parsed = parser(out.stdout) if parser else None
                 if parsed is None:
                     if parser:
@@ -292,16 +319,22 @@ def parse_answer(text):
         if not isinstance(ans.get("text", ""), str):
             raise ValueError('"text" must be a string')
         calls = ans.get("tool_calls") or []
-        if not isinstance(calls, list) or any(not isinstance(t, dict) or not isinstance(t.get("name"), str)
-                                            or not isinstance(t.get("input", {}), dict) for t in calls):
+        if not isinstance(calls, list) or any(
+            not isinstance(t, dict) or not isinstance(t.get("name"), str) or not isinstance(t.get("input", {}), dict)
+            for t in calls
+        ):
             raise ValueError('each tool_call needs "name" (string) and "input" (object)')
         if not ans.get("text") and not calls:
             raise ValueError('need "text" or "tool_calls"')
         if ans.get("stop") not in (None, "end_turn", "tool_use", "max_tokens", "stop_sequence"):
             raise ValueError('invalid "stop" reason')
     elif "error" in ans:
-        if not isinstance(ans["error"], str) or type(ans.get("status", 500)) is not int or not 400 <= ans.get("status", 500) <= 599:
-            raise ValueError('error needs a string message and HTTP status from 400 to 599')
+        if (
+            not isinstance(ans["error"], str)
+            or type(ans.get("status", 500)) is not int
+            or not 400 <= ans.get("status", 500) <= 599
+        ):
+            raise ValueError("error needs a string message and HTTP status from 400 to 599")
     elif not isinstance(ans["raw"], dict):
         raise ValueError('"raw" must be a provider response object')
     if ans.get("usage") is not None:
@@ -330,9 +363,11 @@ def auto_cmd(spec):
     sonnet / opus / haiku / claude-* -> claude (your Claude plan); codex, gpt-*, o<n>-* -> codex exec (your ChatGPT
     plan); opencode or provider/model -> opencode run (whatever you set up in opencode)."""
     model, effort = _parse_spec(spec)
-    if model == "codex" or re.match(r"(gpt|o\d|codex)", model):
-        return state.CODEX_CMD.format(model="" if model == "codex" else f" -m {shlex.quote(model)}",
-                                      effort=f" -c model_reasoning_effort={shlex.quote(effort)}" if effort else "")
+    if re.match(r"(gpt|o\d|codex)", model):
+        return state.CODEX_CMD.format(
+            model="" if model == "codex" else f" -m {shlex.quote(model)}",
+            effort=f" -c model_reasoning_effort={shlex.quote(effort)}" if effort else "",
+        )
     if model == "opencode" or "/" in model:
         model = model.removeprefix("opencode/")
         return state.OPENCODE_CMD.format(model="" if model == "opencode" else f" -m {shlex.quote(model)}")
@@ -343,7 +378,7 @@ def spec_label(spec):
     model, effort = _parse_spec(spec)
     if model in ("codex", "opencode"):
         return f"{model} (its default model)"
-    if model == "codex" or re.match(r"(gpt|o\d|codex)", model) or "/" in model:
+    if re.match(r"(gpt|o\d|codex)", model) or "/" in model:
         return spec
     return f"{model}[{effort or 'medium'}]"
 
@@ -373,7 +408,9 @@ def provider_spec(provider, model=None):
     core, _effort = _parse_spec(model)
     if provider in ("claude", "codex"):
         if "/" in core:
-            sys.exit(f"--provider {provider} with model {model!r}: slash specs belong to opencode (use --provider opencode)")
+            sys.exit(
+                f"--provider {provider} with model {model!r}: slash specs belong to opencode (use --provider opencode)"
+            )
         return model
     # opencode: a [effort] bracket is parsed above and then dropped; opencode has no effort flag here.
     if core == "opencode":
@@ -392,9 +429,13 @@ def provider_spec(provider, model=None):
     if len(matches) == 1:
         return "opencode/" + matches[0]
     if not matches:
-        sys.exit(f"opencode model {core!r} not found; pass the full form (`--model opencode/<provider>/<model>`, see `opencode models`)")
-    sys.exit(f"opencode model {core!r} is ambiguous; matches: {', '.join(matches[:5])}; "
-             "pass the full form (`--model opencode/<provider>/<model>`)")
+        sys.exit(
+            f"opencode model {core!r} not found; pass the full form (`--model opencode/<provider>/<model>`, see `opencode models`)"
+        )
+    sys.exit(
+        f"opencode model {core!r} is ambiguous; matches: {', '.join(matches[:5])}; "
+        "pass the full form (`--model opencode/<provider>/<model>`)"
+    )
 
 
 def mode_label(cli):
@@ -404,8 +445,13 @@ def mode_label(cli):
     model = None
     if cli == "opencode":
         try:
-            result = subprocess.run(["opencode", "api", "get", "/api/model/default"], capture_output=True,
-                                    text=True, timeout=2, env=_child_env())
+            result = subprocess.run(
+                ["opencode", "api", "get", "/api/model/default"],
+                capture_output=True,
+                text=True,
+                timeout=2,
+                env=_child_env(),
+            )
             obj = json.loads(result.stdout) if result.returncode == 0 else {}
             location = obj.get("location", {}).get("directory")
             data = obj.get("data", {})
@@ -421,8 +467,8 @@ def mode_label(cli):
             # Profiles and nested tables can override the root model; avoid reporting a guess.
             if not re.search(r"(?m)^\s*profile\s*=", text):
                 header = re.search(r"(?m)^\s*\[", text)
-                root_text = text[:header.start()] if header else text
-                match = re.search(r'''(?m)^\s*model\s*=\s*["']([^"']+)["']\s*(?:#.*)?$''', root_text)
+                root_text = text[: header.start()] if header else text
+                match = re.search(r"""(?m)^\s*model\s*=\s*["']([^"']+)["']\s*(?:#.*)?$""", root_text)
                 model = match.group(1) if match else None
         except OSError:
             pass
@@ -478,7 +524,11 @@ def describe_default():
         return "No coding agent found (claude, codex or opencode). Install one, pass --model or --provider, or use --auto CMD."
     cli, _, name = chosen
     saved = saved_agent()
-    why = "saved choice" if saved == cli else "first one installed" + (f"; saved {saved} is not installed" if saved else "")
+    why = (
+        "saved choice"
+        if saved == cli
+        else "first one installed" + (f"; saved {saved} is not installed" if saved else "")
+    )
     line = f"{name} answers requests with no --model ({why})."
     others = [(c, n) for c, _, n in installed_agents() if c != cli]
     if others:

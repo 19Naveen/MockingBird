@@ -10,6 +10,7 @@ totals survive restarts and add up across projects, like nodder's decision log. 
 model, source, duration, status, project, and a label naming tools or text length. Never prompts or answers.
 Stdlib curses and sqlite3 only. Everything above the drawing section is pure, so the self-check tests it.
 """
+
 from __future__ import annotations
 
 import collections
@@ -23,9 +24,9 @@ import textwrap
 import threading
 import time
 import unicodedata
+from collections.abc import Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Sequence
 from urllib.parse import urlsplit
 
 DEFAULT_DB = Path(os.environ.get("XDG_STATE_HOME") or Path.home() / ".local" / "state") / "mockingbird" / "calls.db"
@@ -107,10 +108,22 @@ class Journal:
         conn = self._connect()
         try:
             with conn:
-                conn.execute("INSERT INTO calls (at, model, api, source, seconds, status, label, project, key, answered_by)"
-                             " VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
-                             (call.at, call.model, call.api, call.source, call.seconds, call.status, call.label,
-                               call.project, call.key, call.answered_by))
+                conn.execute(
+                    "INSERT INTO calls (at, model, api, source, seconds, status, label, project, key, answered_by)"
+                    " VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                    (
+                        call.at,
+                        call.model,
+                        call.api,
+                        call.source,
+                        call.seconds,
+                        call.status,
+                        call.label,
+                        call.project,
+                        call.key,
+                        call.answered_by,
+                    ),
+                )
         finally:
             conn.close()
 
@@ -124,9 +137,11 @@ class Journal:
             return []
         conn = self._connect()
         try:
-            rows = conn.execute("SELECT at, model, api, source, seconds, status, label, project, COALESCE(key, ''),"
-                                " COALESCE(answered_by, '')"
-                                " FROM calls ORDER BY at").fetchall()
+            rows = conn.execute(
+                "SELECT at, model, api, source, seconds, status, label, project, COALESCE(key, ''),"
+                " COALESCE(answered_by, '')"
+                " FROM calls ORDER BY at"
+            ).fetchall()
         finally:
             conn.close()
         # Older journals recorded stand-in answers as AGENT.
@@ -134,6 +149,7 @@ class Journal:
 
 
 # --- answer cache (reads the folder the server writes) ---------------------
+
 
 @dataclass
 class CacheEntry:
@@ -181,8 +197,11 @@ def standin_name(command: str) -> str:
 
 
 def _http_events(ctype: str, body: str):
-    chunks = (line[5:].strip() for line in body.splitlines() if line.startswith("data:")) \
-        if "event-stream" in ctype else (body,)
+    chunks = (
+        (line[5:].strip() for line in body.splitlines() if line.startswith("data:"))
+        if "event-stream" in ctype
+        else (body,)
+    )
     for chunk in chunks:
         try:
             event = json.loads(chunk)
@@ -197,8 +216,15 @@ def real_answerer(base: str, ctype: str, body: str) -> str:
         host = (urlsplit(base).hostname or "") if isinstance(base, str) else ""
     except ValueError:
         host = ""
-    provider = ("Azure" if host.endswith(".azure.com") else
-                "OpenAI" if host == "api.openai.com" else "Anthropic" if host == "api.anthropic.com" else "")
+    provider = (
+        "Azure"
+        if host.endswith(".azure.com")
+        else "OpenAI"
+        if host == "api.openai.com"
+        else "Anthropic"
+        if host == "api.anthropic.com"
+        else ""
+    )
     label = f"Real API ({provider})" if provider else "Real API"
     for event in _http_events(ctype, body):
         for obj in (event, event.get("message"), event.get("response")):
@@ -235,19 +261,29 @@ def http_answer_text(ctype: str, body: str) -> str:
     except ValueError:
         return body[:2000]
     if data.get("object") == "response" and isinstance(data.get("output"), list):
-        return "\n".join(part.get("text", "") for item in data["output"] if isinstance(item, dict)
-                         for part in item.get("content", []) if isinstance(part, dict)
-                         and part.get("type") == "output_text")
+        return "\n".join(
+            part.get("text", "")
+            for item in data["output"]
+            if isinstance(item, dict)
+            for part in item.get("content", [])
+            if isinstance(part, dict) and part.get("type") == "output_text"
+        )
     if isinstance(data.get("content"), list):  # Anthropic
         out = [b.get("text", "") for b in data["content"] if b.get("type") == "text"]
-        out += [f"→ calls {b.get('name')}({json.dumps(b.get('input', {}))})"
-                for b in data["content"] if b.get("type") == "tool_use"]
+        out += [
+            f"→ calls {b.get('name')}({json.dumps(b.get('input', {}))})"
+            for b in data["content"]
+            if b.get("type") == "tool_use"
+        ]
         return "\n".join(o for o in out if o)
     for choice in data.get("choices") or []:  # OpenAI and Azure
         message = choice.get("message") or {}
         out = [message.get("content") or ""]
-        out += [f"→ calls {t['function']['name']}({t['function'].get('arguments', '')})"
-                for t in message.get("tool_calls") or [] if "function" in t]
+        out += [
+            f"→ calls {t['function']['name']}({t['function'].get('arguments', '')})"
+            for t in message.get("tool_calls") or []
+            if "function" in t
+        ]
         return "\n".join(o for o in out if o)
     return json.dumps(data)[:2000]
 
@@ -264,24 +300,8 @@ def cached_tokens(data: dict) -> tuple[int | None, int | None]:
     """Original response usage, not new usage incurred by a cache replay."""
     http = data.get("http")
     if isinstance(http, dict):
-        body = http.get("body", "")
-        events = []
-        if "event-stream" in http.get("content_type", ""):
-            for line in body.splitlines():
-                if line.startswith("data:"):
-                    try:
-                        events.append(json.loads(line[5:].strip()))
-                    except ValueError:
-                        pass
-        else:
-            try:
-                events.append(json.loads(body))
-            except (ValueError, TypeError):
-                pass
         usage = {}
-        for event in events:
-            if not isinstance(event, dict):
-                continue
+        for event in _http_events(http.get("content_type", ""), http.get("body", "")):
             message = event.get("message")
             for candidate in ((message.get("usage") if isinstance(message, dict) else None), event.get("usage")):
                 if isinstance(candidate, dict):
@@ -291,12 +311,14 @@ def cached_tokens(data: dict) -> tuple[int | None, int | None]:
         usage = answer.get("usage", {}) if isinstance(answer, dict) else {}
     if not isinstance(usage, dict):
         return None, None
+
     def count(*keys):
         for key in keys:
             value = usage.get(key)
             if type(value) is int and value >= 0:
                 return value
         return None
+
     prompt = count("prompt_tokens", "input_tokens")
     if prompt is not None and "prompt_tokens" not in usage:
         prompt += (count("cache_read_input_tokens") or 0) + (count("cache_creation_input_tokens") or 0)
@@ -324,21 +346,37 @@ def cache_entries(folder: Path | None, calls: Sequence[Call]) -> list[CacheEntry
         http = data.get("http")
         tokens_in, tokens_out = cached_tokens(data)
         info = meta or {}
-        answered_by = (real_answerer(info.get("via", ""), http["content_type"], http["body"]) if http else
-                       standin_name(info.get("backend") or ""))
-        out.append(CacheEntry(
-            key=f.stem, saved=(meta or {}).get("saved") or f.stat().st_mtime, model=(meta or {}).get("model", "—"),
-            project=(meta or {}).get("project", "—"), asked=(meta or {}).get("asked", "(saved before v1.7)"),
-            label=(meta or {}).get("label", ""),
-            answer=http_answer_text(http["content_type"], http["body"]) if http else answer_text(cached_answer(data)),
-            size=f.stat().st_size, used=used[f.stem], last_used=last.get(f.stem), legacy=meta is None,
-            via=info.get("via", "") if http else "", tokens_in=tokens_in, tokens_out=tokens_out,
-            answered_by=answered_by))
+        answered_by = (
+            real_answerer(info.get("via", ""), http["content_type"], http["body"])
+            if http
+            else standin_name(info.get("backend") or "")
+        )
+        out.append(
+            CacheEntry(
+                key=f.stem,
+                saved=(meta or {}).get("saved") or f.stat().st_mtime,
+                model=(meta or {}).get("model", "—"),
+                project=(meta or {}).get("project", "—"),
+                asked=(meta or {}).get("asked", "(saved before v1.7)"),
+                label=(meta or {}).get("label", ""),
+                answer=http_answer_text(http["content_type"], http["body"])
+                if http
+                else answer_text(cached_answer(data)),
+                size=f.stat().st_size,
+                used=used[f.stem],
+                last_used=last.get(f.stem),
+                legacy=meta is None,
+                via=info.get("via", "") if http else "",
+                tokens_in=tokens_in,
+                tokens_out=tokens_out,
+                answered_by=answered_by,
+            )
+        )
     return sorted(out, key=lambda e: -e.saved)
 
 
 def _size(n: int) -> str:
-    return f"{n} B" if n < 1024 else f"{n / 1024:.1f} KB" if n < 1024 ** 2 else f"{n / 1024 ** 2:.1f} MB"
+    return f"{n} B" if n < 1024 else f"{n / 1024:.1f} KB" if n < 1024**2 else f"{n / 1024**2:.1f} MB"
 
 
 def cache_report(folder: Path | None, calls: Sequence[Call]) -> str:
@@ -346,12 +384,15 @@ def cache_report(folder: Path | None, calls: Sequence[Call]) -> str:
     entries = cache_entries(folder, calls)
     lines = [f"mockingbird cache · {len(entries)} saved answers · {_size(sum(e.size for e in entries))} · {folder}"]
     for e in entries:
-        lines.append(f"  {time.strftime('%d/%m/%Y %H:%M', time.localtime(e.saved))}  {e.model[:20]:<20} "
-                     f"used {e.used:>3}×  {e.asked[:50]:<50}  → {(e.label or e.answer)[:30]}")
+        lines.append(
+            f"  {time.strftime('%d/%m/%Y %H:%M', time.localtime(e.saved))}  {e.model[:20]:<20} "
+            f"used {e.used:>3}×  {e.asked[:50]:<50}  → {(e.label or e.answer)[:30]}"
+        )
     return "\n".join(lines)
 
 
 # --- analytics (pure) ------------------------------------------------------
+
 
 @dataclass
 class ModelStats:
@@ -419,14 +460,22 @@ def analyse(calls: Sequence[Call], now: float | None = None) -> Analytics:
         a.p50, a.p95, a.slowest = _quantile(fresh, 0.5), _quantile(fresh, 0.95), max(fresh)
 
     errors = [c for c in calls if c.source == "ERROR"]
-    a.error_kinds = collections.Counter(c.status for c in errors).most_common(3)
+    by_status = collections.Counter(c.status for c in errors)
+    a.error_kinds = by_status.most_common(3)
     last_error: dict[int, Call] = {c.status: c for c in errors}
-    a.error_rows = [(s, n, last_error[s].label, last_error[s].at)
-                    for s, n in collections.Counter(c.status for c in errors).most_common(5)]
+    a.error_rows = [(s, n, last_error[s].label, last_error[s].at) for s, n in by_status.most_common(5)]
     a.models = collections.Counter(c.model for c in calls).most_common()
-    a.per_model = [ModelStats(m, n, sum(c.source == "CACHE" for c in calls if c.model == m), len(fresh_by_model[m]),
-                              sum(c.source == "ERROR" for c in calls if c.model == m), mean.get(m))
-                   for m, n in a.models]
+    a.per_model = [
+        ModelStats(
+            m,
+            n,
+            sum(c.source == "CACHE" for c in calls if c.model == m),
+            len(fresh_by_model[m]),
+            sum(c.source == "ERROR" for c in calls if c.model == m),
+            mean.get(m),
+        )
+        for m, n in a.models
+    ]
     a.projects = collections.Counter(c.project for c in calls).most_common(5)
     index = {d: i for i, d in enumerate(days)}
     daily = [[d, 0, 0] for d in days]
@@ -461,8 +510,10 @@ def report(journal: Journal) -> str:
     lines = [f"mockingbird · {a.total:,} calls since {day(a.first_at)}"]
     hit = f"({a.hit_rate:.0%})" if a.hit_rate is not None else ""
     lines.append(f"  cached    {a.cached:>7,} {hit:<7} ~{duration(a.saved)} saved")
-    lines.append(f"  fresh     {a.fresh:>7,}         median {duration(a.p50)} · p95 {duration(a.p95)}"
-                 f" · slowest {duration(a.slowest)}")
+    lines.append(
+        f"  fresh     {a.fresh:>7,}         median {duration(a.p50)} · p95 {duration(a.p95)}"
+        f" · slowest {duration(a.slowest)}"
+    )
     kinds = " · ".join(f"{status} ×{n}" for status, n in a.error_kinds)
     lines.append(f"  errors    {a.errors:>7,}         {kinds}")
     lines.append("  models    " + " · ".join(f"{m} {n:,}" for m, n in a.models[:4]))
@@ -472,6 +523,7 @@ def report(journal: Journal) -> str:
 
 
 # --- snapshot (pure) -------------------------------------------------------
+
 
 @dataclass
 class Row:
@@ -566,7 +618,7 @@ def resample(values: Sequence[float], count: int) -> list[float]:
         out = []
         for i in range(count):
             start = i * len(values) // count
-            out.append(float(max(values[start:max(start + 1, (i + 1) * len(values) // count)])))
+            out.append(float(max(values[start : max(start + 1, (i + 1) * len(values) // count)])))
         return out
     return [float(values[i * len(values) // count]) for i in range(count)]
 
@@ -626,10 +678,26 @@ def bar(fraction: float, width: int) -> str:
 #   * The header's right side is the server's pulse; the footer holds keys only.
 
 #: gotodo's Tokyo Night palette as xterm-256 indices, with an 8-colour fallback.
-_PALETTE_256 = {"text": 254, "muted": 245, "accent": 111, "ok": 149, "fresh": 179, "err": 211, "name": 141,
-                "border": 238}
-_PALETTE_8 = {"text": -1, "muted": -1, "accent": curses.COLOR_BLUE, "ok": curses.COLOR_GREEN,
-              "fresh": curses.COLOR_YELLOW, "err": curses.COLOR_RED, "name": curses.COLOR_MAGENTA, "border": -1}
+_PALETTE_256 = {
+    "text": 254,
+    "muted": 245,
+    "accent": 111,
+    "ok": 149,
+    "fresh": 179,
+    "err": 211,
+    "name": 141,
+    "border": 238,
+}
+_PALETTE_8 = {
+    "text": -1,
+    "muted": -1,
+    "accent": curses.COLOR_BLUE,
+    "ok": curses.COLOR_GREEN,
+    "fresh": curses.COLOR_YELLOW,
+    "err": curses.COLOR_RED,
+    "name": curses.COLOR_MAGENTA,
+    "border": -1,
+}
 
 WORD = {"CACHE": "replayed", "FRESH": "fresh", "ERROR": "failed"}
 BUCKET = {"60 min": "min", "24 h": "15 min", "7 days": "2 h"}
@@ -704,15 +772,26 @@ def _status(c: dict[str, int], snap: Snapshot, meta: dict[str, str]) -> list[tup
         mode = "replay"
     if snap.asking:
         longest = max((r.asking_for for r in snap.rows if r.state == "asking"), default=0.0)
-        parts = [("● ", c["fresh"]), (f"asking {snap.asking} {'call' if snap.asking == 1 else 'calls'}, "
-                                      f"{longest:.0f}s", c["fresh"] | curses.A_BOLD)]
+        parts = [
+            ("● ", c["fresh"]),
+            (
+                f"asking {snap.asking} {'call' if snap.asking == 1 else 'calls'}, {longest:.0f}s",
+                c["fresh"] | curses.A_BOLD,
+            ),
+        ]
     else:
         parts = [("● ", c["ok"]), (f":{port}", c["text"]), (f"  {mode}", c["muted"])]
     return parts
 
 
-def _footer(win, c: dict[str, int], hints: Sequence[tuple[str, str]], toast: str = "", toast_attr: int = 0,
-            status: Sequence[tuple[str, int]] = ()) -> None:
+def _footer(
+    win,
+    c: dict[str, int],
+    hints: Sequence[tuple[str, str]],
+    toast: str = "",
+    toast_attr: int = 0,
+    status: Sequence[tuple[str, int]] = (),
+) -> None:
     """Keys on the left (gotodo's hint bar); the server's status on the right; a toast just left of the status."""
     height, width = win.getmaxyx()
     x = 0
@@ -729,8 +808,16 @@ def _footer(win, c: dict[str, int], hints: Sequence[tuple[str, str]], toast: str
         xs = _put(win, height - 1, xs, text, attr)
 
 
-def draw(win, snap: Snapshot, c: dict[str, int], meta: dict[str, str], page: int = 0, selected: int = 0,
-         confirm: bool = False, toast: str = "") -> None:
+def draw(
+    win,
+    snap: Snapshot,
+    c: dict[str, int],
+    meta: dict[str, str],
+    page: int = 0,
+    selected: int = 0,
+    confirm: bool = False,
+    toast: str = "",
+) -> None:
     win.erase()
     _header(win, c, page)
     if page == 0:
@@ -740,9 +827,11 @@ def draw(win, snap: Snapshot, c: dict[str, int], meta: dict[str, str], page: int
     else:
         _cache_page(win, snap.entries, c, meta, selected)
     nxt = WINDOWS[(next(i for i, w in enumerate(WINDOWS) if w[0] == snap.window) + 1) % len(WINDOWS)][0]
-    hints = {0: [("1 2 3", "Pages"), ("w", f"Show {nxt}"), ("p", "Mode"), ("q", "Quit")],
-             1: [("1 2 3", "Pages"), ("p", "Mode"), ("q", "Quit")],
-             2: [("1 2 3", "Pages"), ("↑↓", "Select"), ("x", "Delete"), ("p", "Mode"), ("q", "Quit")]}[page]
+    hints = {
+        0: [("1 2 3", "Pages"), ("w", f"Show {nxt}"), ("p", "Mode"), ("q", "Quit")],
+        1: [("1 2 3", "Pages"), ("p", "Mode"), ("q", "Quit")],
+        2: [("1 2 3", "Pages"), ("↑↓", "Select"), ("x", "Delete"), ("p", "Mode"), ("q", "Quit")],
+    }[page]
     if confirm:
         toast, attr = "Press x again to delete this answer. The same call will then be asked fresh.", c["fresh"]
     else:
@@ -754,8 +843,14 @@ def draw(win, snap: Snapshot, c: dict[str, int], meta: dict[str, str], page: int
 
 # Live: nodder's dashboard, quieter. The chart is the page's one loud element.
 
-_COLS = (("Model", 2, 22), ("State", 24, 12), ("Calls", 36, 6), ("Replayed", 42, 10), ("Fresh", 52, 7),
-         ("Avg fresh", 59, 11))
+_COLS = (
+    ("Model", 2, 22),
+    ("State", 24, 12),
+    ("Calls", 36, 6),
+    ("Replayed", 42, 10),
+    ("Fresh", 52, 7),
+    ("Avg fresh", 59, 11),
+)
 _TREND_AT = 73
 
 
@@ -768,7 +863,7 @@ def _empty_state(win, c, icon, title, message, hint=""):
         lines.append((hint, c["accent"]))
     available = max(0, height - 3)
     if available < len(lines):
-        lines = lines[1:1 + available]
+        lines = lines[1 : 1 + available]
     start = max(2, 1 + (available - len(lines)) // 2)
     for i, (text, attr) in enumerate(lines):
         text = text[:usable]
@@ -780,11 +875,15 @@ def _live(win, snap: Snapshot, c: dict[str, int], meta: dict[str, str]) -> None:
     usable = width - MARGIN
     row = 2
     if not snap.stats.total:
-        frames = ("●  ·  ·  ·  ·", "·  ●  ·  ·  ·", "·  ·  ●  ·  ·",
-                  "·  ·  ·  ●  ·", "·  ·  ·  ·  ●")
-        _empty_state(win, c, frames[int(time.monotonic() / 0.8) % len(frames)],
-                     "No calls yet", "Waiting for your first request",
-                     f"ANTHROPIC_BASE_URL={meta['address']}")
+        frames = ("●  ·  ·  ·  ·", "·  ●  ·  ·  ·", "·  ·  ●  ·  ·", "·  ·  ·  ●  ·", "·  ·  ·  ·  ●")
+        _empty_state(
+            win,
+            c,
+            frames[int(time.monotonic() / 0.8) % len(frames)],
+            "No calls yet",
+            "Waiting for your first request",
+            f"ANTHROPIC_BASE_URL={meta['address']}",
+        )
         return
 
     replayed = sum(snap.cached_series)
@@ -792,8 +891,11 @@ def _live(win, snap: Snapshot, c: dict[str, int], meta: dict[str, str]) -> None:
     failed = sum(r.errors for r in snap.rows)
     x = _put(win, row, 0, "Calls", c["text"] | curses.A_BOLD)
     x = _put(win, row, x + 2, f"last {snap.window}", c["muted"]) + 4
-    for count, word, attr in ((replayed, "replayed", c["ok"]), (fresh, "fresh", c["fresh"]),
-                              (failed, "failed", c["err"])):
+    for count, word, attr in (
+        (replayed, "replayed", c["ok"]),
+        (fresh, "fresh", c["fresh"]),
+        (failed, "failed", c["err"]),
+    ):
         if word == "failed" and not count:
             continue
         x = _put(win, row, x, f"{count:,}", attr | curses.A_BOLD)
@@ -814,13 +916,18 @@ def _live(win, snap: Snapshot, c: dict[str, int], meta: dict[str, str]) -> None:
         _put(win, row, _TREND_AT, "Activity", c["muted"])
     row += 1
     peak_trend = max((max(r.trend, default=0) for r in snap.rows), default=0)
-    for r in snap.rows[:max(1, height - RECENT - 5 - row)]:
+    for r in snap.rows[: max(1, height - RECENT - 5 - row)]:
         asking = r.state == "asking"
         _put(win, row, 0, "▸" if asking else " ", c["fresh"])
         _put(win, row, 2, _model(r.model)[:21], c["name"])
         state = {"asking": f"asking {r.asking_for:.0f}s", "error": "failed", "idle": "idle"}[r.state]
-        _put(win, row, 24, state, c["fresh"] | curses.A_BOLD if asking else c["err"] if r.state == "error"
-             else c["muted"])
+        _put(
+            win,
+            row,
+            24,
+            state,
+            c["fresh"] | curses.A_BOLD if asking else c["err"] if r.state == "error" else c["muted"],
+        )
         _put(win, row, 36, f"{r.calls:>5}", c["text"] if r.calls else c["muted"])
         _put(win, row, 42, f"{r.cached:>9}", c["ok"] if r.cached else c["muted"])
         _put(win, row, 52, f"{r.fresh:>6}", c["fresh"] if r.fresh else c["muted"])
@@ -838,26 +945,29 @@ def _live(win, snap: Snapshot, c: dict[str, int], meta: dict[str, str]) -> None:
         x = _put(win, row, x + 2, f"{_model(call.model)[:20]:<20}", c["name"])
         x = _put(win, row, x + 1, f"{WORD.get(call.source, call.source):<9}", attr.get(call.source, c["text"]))
         x = _put(win, row, x, f"{call.seconds:>5.1f}s", c["muted"])
-        backend = call.answered_by or cached_backends.get(call.key) or {
-            "LIVE": "Real API"}.get(call.source, "")
+        backend = call.answered_by or cached_backends.get(call.key) or {"LIVE": "Real API"}.get(call.source, "")
         if backend:
             x = _put(win, row, x + 2, _ellipsis(backend, min(36, usable - x - 2)), c["accent"])
         what = " ".join((snap.asked.get(call.key) or call.label).split())  # what was asked, when the cache has it
         room = usable - x - 3
-        what = what if len(what) <= room else what[:max(0, room - 1)] + "…"
+        what = what if len(what) <= room else what[: max(0, room - 1)] + "…"
         _put(win, row, x + 3, what, c["err"] if call.source == "ERROR" else c["text"])
         row += 1
 
 
-def _chart(win, snap: Snapshot, total: list[int], c: dict[str, int], row: int, usable: int,
-           chart_height: int) -> int:
+def _chart(win, snap: Snapshot, total: list[int], c: dict[str, int], row: int, usable: int, chart_height: int) -> int:
     """Stacked braille area: green replayed underneath, amber fresh (and failed) on top."""
     chart_width = usable - 2
     if chart_width < CHART_MIN_WIDTH or chart_height < CHART_MIN_HEIGHT:
         return row + 1
     if not any(total):
-        _put(win, row + chart_height // 2, 2, f"Nothing in the last {snap.window}. Press w for a longer view.",
-             c["muted"])
+        _put(
+            win,
+            row + chart_height // 2,
+            2,
+            f"Nothing in the last {snap.window}. Press w for a longer view.",
+            c["muted"],
+        )
     else:
         ceiling = max(total)
         whole = area_cells(total, chart_width, chart_height, ceiling)
@@ -881,6 +991,7 @@ def _chart(win, snap: Snapshot, total: list[int], c: dict[str, int], row: int, u
 
 # Analytics: gotodo's analytics page. Four tiles, then sections that each answer one question.
 
+
 def _tile(win, y: int, x: int, value: str, label: str, value_attr: int, c: dict[str, int]) -> int:
     inner = max(len(value), len(label)) + 6
     _put(win, y, x, "╭" + "─" * inner + "╮", c["border"])
@@ -897,7 +1008,7 @@ def _hbar(win, y: int, label: str, fraction: float, value: str, colour: int, c: 
     filled = track.rstrip("░")
     x = _put(win, y, 2, f"{label[:21]:<22}", c["name"])
     x = _put(win, y, x, filled, colour)
-    x = _put(win, y, x, track[len(filled):], c["border"])
+    x = _put(win, y, x, track[len(filled) :], c["border"])
     _put(win, y, x + 2, value, c["muted"])
 
 
@@ -907,7 +1018,7 @@ def _days(win, a: Analytics, c: dict[str, int], row: int, usable: int) -> int:
     peak = max((cached + other for _, cached, other in a.daily), default=0)
     col_w = 4 if usable >= 70 else 3
     for r in range(height_rows):
-        y = row + height_rows - 1 - r  # r counts up from the bottom row
+        y = row + height_rows - 1 - r
         for i, (_, cached, other) in enumerate(a.daily):
             total = cached + other
             filled = round(total / peak * height_rows * 8) if peak else 0
@@ -922,13 +1033,24 @@ def _days(win, a: Analytics, c: dict[str, int], row: int, usable: int) -> int:
     today = time.strftime("%d")
     for i, (d, _, _) in enumerate(a.daily):
         label = time.strftime("%d", time.localtime(d))
-        _put(win, row, 2 + i * col_w, label, c["accent"] | curses.A_BOLD if label == today and i == len(a.daily) - 1
-             else c["muted"])
+        _put(
+            win,
+            row,
+            2 + i * col_w,
+            label,
+            c["accent"] | curses.A_BOLD if label == today and i == len(a.daily) - 1 else c["muted"],
+        )
     row += 1
     calls = sum(cached + other for _, cached, other in a.daily)
     busiest = max(a.daily, key=lambda d: d[1] + d[2])
-    note = (f"{calls:,} calls between {day(a.daily[0][0])} and {day(a.daily[-1][0])}. "
-            f"Busiest was {day(busiest[0])} with {busiest[1] + busiest[2]:,}.") if calls else "No calls in these days."
+    note = (
+        (
+            f"{calls:,} calls between {day(a.daily[0][0])} and {day(a.daily[-1][0])}. "
+            f"Busiest was {day(busiest[0])} with {busiest[1] + busiest[2]:,}."
+        )
+        if calls
+        else "No calls in these days."
+    )
     _put(win, row, 2, note, c["muted"])
     return row + 1
 
@@ -940,14 +1062,17 @@ def _analytics_page(win, a: Analytics, c: dict[str, int]) -> None:
     bar_width = max(16, min(40, usable - 60))
     row = 2
     if not a.total:
-        _empty_state(win, c, "▁  ▃  ▂  ▅  ▃", "Nothing to analyse yet",
-                     "Your insights will appear after your first call")
+        _empty_state(
+            win, c, "▁  ▃  ▂  ▅  ▃", "Nothing to analyse yet", "Your insights will appear after your first call"
+        )
         return
 
-    tiles = [(f"{a.total:,}", "calls", c["accent"]),
-             (f"{a.hit_rate:.0%}" if a.hit_rate is not None else "—", "replayed", c["ok"]),
-             (f"{duration(a.saved)}" if a.saved is not None else "—", "time saved", c["ok"]),
-             (duration(a.p50), "median fresh answer", c["fresh"])]
+    tiles = [
+        (f"{a.total:,}", "calls", c["accent"]),
+        (f"{a.hit_rate:.0%}" if a.hit_rate is not None else "—", "replayed", c["ok"]),
+        (duration(a.saved) if a.saved is not None else "—", "time saved", c["ok"]),
+        (duration(a.p50), "median fresh answer", c["fresh"]),
+    ]
     x = 0
     for value, label, attr in tiles:
         if x + max(len(value), len(label)) + 8 > usable:
@@ -963,27 +1088,47 @@ def _analytics_page(win, a: Analytics, c: dict[str, int]) -> None:
     def last_days(r: int) -> int:
         r = _title(win, r, "Last 14 days", "", c)
         return _days(win, a, c, r, usable)
+
     sections.append(last_days)
 
     def speed(r: int) -> int:
-        r = _title(win, r, "Speed of fresh answers",
-                   f"median {duration(a.p50)}, p95 {duration(a.p95)}, slowest {duration(a.slowest)}", c)
+        r = _title(
+            win,
+            r,
+            "Speed of fresh answers",
+            f"median {duration(a.p50)}, p95 {duration(a.p95)}, slowest {duration(a.slowest)}",
+            c,
+        )
         timed = [m for m in a.per_model if m.mean_fresh is not None]
         longest = max((m.mean_fresh or 0 for m in timed), default=0)
         for m in timed[:5]:
-            _hbar(win, r, _model(m.model), (m.mean_fresh or 0) / longest if longest else 0,
-                  f"{duration(m.mean_fresh)} on average", c["fresh"], c, bar_width)
+            _hbar(
+                win,
+                r,
+                _model(m.model),
+                (m.mean_fresh or 0) / longest if longest else 0,
+                f"{duration(m.mean_fresh)} on average",
+                c["fresh"],
+                c,
+                bar_width,
+            )
             r += 1
         if not timed:
             _put(win, r, 2, "No fresh answers yet.", c["muted"])
             r += 1
         return r
+
     sections.append(speed)
 
     def replays(r: int) -> int:
         saved = f"saving about {duration(a.saved)}" if a.saved is not None else ""
-        r = _title(win, r, "Replayed from the cache",
-                   f"{a.cached:,} of {a.cached + a.fresh:,} answers" + (f", {saved}" if saved else ""), c)
+        r = _title(
+            win,
+            r,
+            "Replayed from the cache",
+            f"{a.cached:,} of {a.cached + a.fresh:,} answers" + (f", {saved}" if saved else ""),
+            c,
+        )
         for m in [m for m in a.per_model if m.cached][:5]:
             rate = m.cached / (m.cached + m.fresh)
             _hbar(win, r, _model(m.model), rate, f"{rate:.0%} of {m.cached + m.fresh:,}", c["ok"], c, bar_width)
@@ -993,6 +1138,7 @@ def _analytics_page(win, a: Analytics, c: dict[str, int]) -> None:
             _put(win, r, 2, "Not replayed yet: " + ", ".join(never), c["muted"])
             r += 1
         return r
+
     sections.append(replays)
 
     def failures(r: int) -> int:
@@ -1004,10 +1150,16 @@ def _analytics_page(win, a: Analytics, c: dict[str, int]) -> None:
             x = _put(win, r, 2, f"{status}", c["err"] | curses.A_BOLD)
             x = _put(win, r, x + 2, label[:52], c["text"])
             times = "once" if count == 1 else f"{count} times"
-            _put(win, r, max(x + 2, 60), f"{times}, last at {time.strftime('%H:%M', time.localtime(at))} "
-                                          f"on {day(at)}", c["muted"])
+            _put(
+                win,
+                r,
+                max(x + 2, 60),
+                f"{times}, last at {time.strftime('%H:%M', time.localtime(at))} on {day(at)}",
+                c["muted"],
+            )
             r += 1
         return r
+
     sections.append(failures)
 
     def projects(r: int) -> int:
@@ -1017,6 +1169,7 @@ def _analytics_page(win, a: Analytics, c: dict[str, int]) -> None:
             _hbar(win, r, name, n / busiest if busiest else 0, f"{n:,} calls", c["accent"], c, bar_width)
             r += 1
         return r
+
     sections.append(projects)
 
     # Spend spare terminal height on whitespace, but keep the compact layout when
@@ -1024,8 +1177,7 @@ def _analytics_page(win, a: Analytics, c: dict[str, int]) -> None:
     heights = [
         7,
         1 + max(1, min(5, sum(m.mean_fresh is not None for m in a.per_model))),
-        1 + min(5, sum(bool(m.cached) for m in a.per_model))
-        + int(any(m.fresh and not m.cached for m in a.per_model)),
+        1 + min(5, sum(bool(m.cached) for m in a.per_model)) + int(any(m.fresh and not m.cached for m in a.per_model)),
         1 + max(1, len(a.error_rows)),
         1 + len(a.projects),
     ]
@@ -1037,6 +1189,7 @@ def _analytics_page(win, a: Analytics, c: dict[str, int]) -> None:
 
 
 # Cache: gotodo's list. A row per saved answer, the selected one with an accent bar, the full text below.
+
 
 def _cells(char: str) -> int:
     if unicodedata.combining(char) or unicodedata.category(char) == "Cf":
@@ -1072,7 +1225,7 @@ def _panel_lines(text: str, width: int):
             if not part:
                 break
             yield part.rstrip()
-            line = line[len(part):]
+            line = line[len(part) :]
 
 
 def _pretty_answer(answer: str) -> str:
@@ -1097,9 +1250,10 @@ def _cache_page(win, entries: list[CacheEntry], c: dict[str, int], meta: dict[st
         _empty_state(win, c, "[  ↻  ]", "No saved answers yet", "Answers will appear here, ready to replay")
         return
     home = str(Path.home())
-    shown = "~" + folder[len(home):] if folder.startswith(home) else folder
-    row = _title(win, row, "Saved answers",
-                 f"{len(entries):,} answers, {_size(sum(e.size for e in entries))}, in {shown}", c)
+    shown = "~" + folder[len(home) :] if folder.startswith(home) else folder
+    row = _title(
+        win, row, "Saved answers", f"{len(entries):,} answers, {_size(sum(e.size for e in entries))}, in {shown}", c
+    )
     row += 1
 
     if height < 7 or usable < 22:
@@ -1112,22 +1266,37 @@ def _cache_page(win, entries: list[CacheEntry], c: dict[str, int], meta: dict[st
     asked_w = max(0, used_x - asked_x - answer_w)
     if asked_w < 10:
         asked_w = 0
-    for name, at, capacity in (("Saved", 2, 16), ("Answered by", backend_x, backend_w),
-                               ("Asked", asked_x, asked_w - 2), ("Answer", used_x - answer_w, answer_w),
-                               ("Used", used_x, max(0, usable - used_x) if backend_w >= 10 else 0)):
+    for name, at, capacity in (
+        ("Saved", 2, 16),
+        ("Answered by", backend_x, backend_w),
+        ("Asked", asked_x, asked_w - 2),
+        ("Answer", used_x - answer_w, answer_w),
+        ("Used", used_x, max(0, usable - used_x) if backend_w >= 10 else 0),
+    ):
         _put(win, row, at, _ellipsis(name, capacity), c["muted"])
     row += 1
     list_rows = min(len(entries), max(1, (height - row - 12) // 2))
     selected = max(0, min(selected, len(entries) - 1))
     first = min(max(0, selected - list_rows + 1), max(0, len(entries) - list_rows))
-    for i, e in enumerate(entries[first:first + list_rows], start=first):
+    for i, e in enumerate(entries[first : first + list_rows], start=first):
         mine = i == selected
         bold = curses.A_BOLD if mine else 0
         _put(win, row, 0, "▌" if mine else " ", c["accent"])
-        _put(win, row, 2, time.strftime("%d/%m %H:%M", time.localtime(e.saved)), (c["accent"] if mine else c["muted"]) | bold)
+        _put(
+            win,
+            row,
+            2,
+            time.strftime("%d/%m %H:%M", time.localtime(e.saved)),
+            (c["accent"] if mine else c["muted"]) | bold,
+        )
         _put(win, row, backend_x, _ellipsis(e.answered_by, backend_w), c["name"] | bold)
-        _put(win, row, asked_x, _ellipsis(" ".join(e.asked.split()), asked_w - 2),
-             (c["accent"] if mine else (c["muted"] if e.legacy else c["text"])) | bold)
+        _put(
+            win,
+            row,
+            asked_x,
+            _ellipsis(" ".join(e.asked.split()), asked_w - 2),
+            (c["accent"] if mine else (c["muted"] if e.legacy else c["text"])) | bold,
+        )
         _put(win, row, used_x - answer_w, _ellipsis(" ".join(e.answer.split()), answer_w - 2), c["muted"] | bold)
         if backend_w >= 10:
             _put(win, row, used_x, _ellipsis(f"{e.used}×" if e.used else "—", 7), c["ok"] if e.used else c["muted"])
@@ -1144,15 +1313,24 @@ def _cache_page(win, entries: list[CacheEntry], c: dict[str, int], meta: dict[st
     x = _put(win, row, x, "Selected answer", c["accent"] | curses.A_BOLD)
     _put(win, row, x, " " + "─" * max(0, box_w - x - 1) + "╮", c["border"])
     row += 1
-    replays = (f"replayed {e.used} {'time' if e.used == 1 else 'times'}, most recently at "
-               f"{time.strftime('%H:%M', time.localtime(e.last_used))} on {day(e.last_used)}"
-               if e.last_used else "not replayed yet")
-    tokens = (f"Tokens  in {e.tokens_in if e.tokens_in is not None else '—'}  "
-              f"out {e.tokens_out if e.tokens_out is not None else '—'} (original answer)")
-    details = [(f"Answered by: {e.answered_by}", c["accent"] | curses.A_BOLD),
-               (f"Requested: {e.model}", c["muted"]), (tokens, c["muted"]),
-               (f"{e.project} · saved {day(e.saved)} · {replays}", c["muted"]), ("", 0),
-               ("Asked (preview)", c["accent"] | curses.A_BOLD)]
+    replays = (
+        f"replayed {e.used} {'time' if e.used == 1 else 'times'}, most recently at "
+        f"{time.strftime('%H:%M', time.localtime(e.last_used))} on {day(e.last_used)}"
+        if e.last_used
+        else "not replayed yet"
+    )
+    tokens = (
+        f"Tokens  in {e.tokens_in if e.tokens_in is not None else '—'}  "
+        f"out {e.tokens_out if e.tokens_out is not None else '—'} (original answer)"
+    )
+    details = [
+        (f"Answered by: {e.answered_by}", c["accent"] | curses.A_BOLD),
+        (f"Requested: {e.model}", c["muted"]),
+        (tokens, c["muted"]),
+        (f"{e.project} · saved {day(e.saved)} · {replays}", c["muted"]),
+        ("", 0),
+        ("Asked (preview)", c["accent"] | curses.A_BOLD),
+    ]
     text_width = box_w - 5
     room = height - row - 2
     lines = [(line, attr) for text, attr in details for line in _panel_lines(text, text_width)]
@@ -1166,7 +1344,7 @@ def _cache_page(win, entries: list[CacheEntry], c: dict[str, int], meta: dict[st
     for para in _pretty_answer(e.answer).splitlines() or ["—"]:
         lines.extend((line, c["text"]) for line in _panel_lines(para, text_width))
     if len(lines) > room:
-        lines = lines[:max(0, room - 1)] + [("…", c["muted"])]
+        lines = lines[: max(0, room - 1)] + [("…", c["muted"])]
     for text, attr in lines:
         _put(win, row, 0, "│", c["border"])
         _put(win, row, 3, text, attr)
@@ -1209,12 +1387,27 @@ class Board:
 
 
 #: Keys that jump straight to a page. Tab alone is not enough: multiplexers like herdr can swallow it.
-PAGE_KEYS = {ord("1"): 0, ord("l"): 0, ord("L"): 0, ord("2"): 1, ord("a"): 1, ord("A"): 1,
-             ord("3"): 2, ord("c"): 2, ord("C"): 2}
+PAGE_KEYS = {
+    ord("1"): 0,
+    ord("l"): 0,
+    ord("L"): 0,
+    ord("2"): 1,
+    ord("a"): 1,
+    ord("A"): 1,
+    ord("3"): 2,
+    ord("c"): 2,
+    ord("C"): 2,
+}
 
 
-def run(journal: Journal, meta: dict[str, str], page: int = 0, cache_dir: Path | None = None,
-        switch_mode=None, delete_entry=None) -> None:
+def run(
+    journal: Journal,
+    meta: dict[str, str],
+    page: int = 0,
+    cache_dir: Path | None = None,
+    switch_mode=None,
+    delete_entry=None,
+) -> None:
     """Show the dashboard until the user presses q or Ctrl+C."""
     board = Board(journal, cache_dir)
     board.refresh()
@@ -1232,8 +1425,7 @@ def run(journal: Journal, meta: dict[str, str], page: int = 0, cache_dir: Path |
             snapshot = board.snapshot
             entries = snapshot.entries
             selected = max(0, min(selected, len(entries) - 1))
-            draw(win, snapshot, colour, meta, page, selected, bool(confirm),
-                 toast if time.time() < toast_until else "")
+            draw(win, snapshot, colour, meta, page, selected, bool(confirm), toast if time.time() < toast_until else "")
             key = win.getch()
             if key == -1:
                 curses.napms(80)
@@ -1284,8 +1476,11 @@ def run(journal: Journal, meta: dict[str, str], page: int = 0, cache_dir: Path |
                         deleted = False
                         toast = "Could not delete this answer."
                     else:
-                        toast = ("Deleted. The same call will be asked fresh next time." if deleted
-                                 else "Answer no longer exists.")
+                        toast = (
+                            "Deleted. The same call will be asked fresh next time."
+                            if deleted
+                            else "Answer no longer exists."
+                        )
                     board.refresh()
                     toast_until = time.time() + 4
                     confirm = None

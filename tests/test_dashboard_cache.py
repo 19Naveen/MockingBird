@@ -8,6 +8,7 @@ from types import SimpleNamespace
 from unittest.mock import patch
 
 import _bootstrap  # noqa: F401
+
 from mockingbird.ui import dashboard as ui
 
 
@@ -45,8 +46,13 @@ class DashboardCacheTests(unittest.TestCase):
             class Board:
                 index = 0
                 stop = SimpleNamespace(set=lambda: None)
-                def refresh(self): pass
-                def run(self): pass
+
+                def refresh(self):
+                    pass
+
+                def run(self):
+                    pass
+
                 @property
                 def snapshot(self):
                     snapshot = snapshots[min(self.index, len(snapshots) - 1)]
@@ -55,22 +61,36 @@ class DashboardCacheTests(unittest.TestCase):
 
             class Keys:
                 keys = iter([ord("x")] * 5 + [ord("q")])
-                def nodelay(self, _): pass
-                def keypad(self, _): pass
-                def getch(self): return next(self.keys)
+
+                def nodelay(self, _):
+                    pass
+
+                def keypad(self, _):
+                    pass
+
+                def getch(self):
+                    return next(self.keys)
 
             displayed, deleted = [], []
+
             def draw(_, snapshot, __, ___, ____, selected, *args):
                 displayed.append(snapshot.entries[selected].key)
+
             def delete(key):
                 deleted.append(key)
                 (path / (key + ".json")).unlink()
                 return True
 
-            with patch.object(ui, "Board", return_value=Board()), patch.object(ui.threading, "Thread"), \
-                    patch.object(ui.curses, "wrapper", side_effect=lambda f: f(Keys())), \
-                    patch.object(ui.curses, "curs_set"), patch.object(ui.curses, "mousemask"), \
-                    patch.object(ui.curses, "napms"), patch.object(ui, "_colours"), patch.object(ui, "draw", side_effect=draw):
+            with (
+                patch.object(ui, "Board", return_value=Board()),
+                patch.object(ui.threading, "Thread"),
+                patch.object(ui.curses, "wrapper", side_effect=lambda f: f(Keys())),
+                patch.object(ui.curses, "curs_set"),
+                patch.object(ui.curses, "mousemask"),
+                patch.object(ui.curses, "napms"),
+                patch.object(ui, "_colours"),
+                patch.object(ui, "draw", side_effect=draw),
+            ):
                 ui.run(None, {}, page=2, cache_dir=path, delete_entry=delete)
             self.assertEqual(deleted, ["b" * 64])
             self.assertTrue(all(key in displayed for key in deleted))
@@ -84,23 +104,38 @@ class DashboardCacheTests(unittest.TestCase):
             a.write_text('{"text":"a"}')
             b.write_text('{"text":"b"}')
             entries = {entry.key: entry for entry in ui.cache_entries(path, [])}
-            board = SimpleNamespace(snapshot=SimpleNamespace(entries=[entries["a" * 64]]),
-                                    stop=SimpleNamespace(set=lambda: None), refresh=lambda: None, run=lambda: None)
+            board = SimpleNamespace(
+                snapshot=SimpleNamespace(entries=[entries["a" * 64]]),
+                stop=SimpleNamespace(set=lambda: None),
+                refresh=lambda: None,
+                run=lambda: None,
+            )
 
             class Keys:
                 n = 0
-                def nodelay(self, _): pass
-                def keypad(self, _): pass
+
+                def nodelay(self, _):
+                    pass
+
+                def keypad(self, _):
+                    pass
+
                 def getch(self):
                     self.n += 1
                     if self.n == 1:
                         board.snapshot.entries = [entries["b" * 64], entries["a" * 64]]
                     return ord("x") if self.n < 3 else ord("q")
 
-            with patch.object(ui, "Board", return_value=board), patch.object(ui.threading, "Thread"), \
-                    patch.object(ui.curses, "wrapper", side_effect=lambda f: f(Keys())), \
-                    patch.object(ui.curses, "curs_set"), patch.object(ui.curses, "mousemask"), \
-                    patch.object(ui.curses, "napms"), patch.object(ui, "_colours"), patch.object(ui, "draw"):
+            with (
+                patch.object(ui, "Board", return_value=board),
+                patch.object(ui.threading, "Thread"),
+                patch.object(ui.curses, "wrapper", side_effect=lambda f: f(Keys())),
+                patch.object(ui.curses, "curs_set"),
+                patch.object(ui.curses, "mousemask"),
+                patch.object(ui.curses, "napms"),
+                patch.object(ui, "_colours"),
+                patch.object(ui, "draw"),
+            ):
                 ui.run(None, {}, page=2, cache_dir=path)
             self.assertTrue(a.exists())
             self.assertTrue(b.exists())
@@ -110,14 +145,28 @@ class DashboardCacheTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as folder:
             path = Path(folder)
             for key, data in (
-                ("claude", {"meta": {"model": requested, "backend": 'claude -p --model sonnet --effort medium'},
-                            "answer": {"text": "ok"}}),
-                ("opencode", {"meta": {"model": requested, "backend": "opencode run -m openai/gpt-test"},
-                              "answer": {"text": "ok"}}),
-                ("codex", {"meta": {"model": requested, "backend": "codex exec --json -"},
-                           "answer": {"text": "ok"}}),
-                ("real", {"meta": {"model": requested, "via": "https://example.openai.azure.com"},
-                          "http": {"content_type": "application/json", "body": '{"model":"actual-model"}'}}),
+                (
+                    "claude",
+                    {
+                        "meta": {"model": requested, "backend": "claude -p --model sonnet --effort medium"},
+                        "answer": {"text": "ok"},
+                    },
+                ),
+                (
+                    "opencode",
+                    {
+                        "meta": {"model": requested, "backend": "opencode run -m openai/gpt-test"},
+                        "answer": {"text": "ok"},
+                    },
+                ),
+                ("codex", {"meta": {"model": requested, "backend": "codex exec --json -"}, "answer": {"text": "ok"}}),
+                (
+                    "real",
+                    {
+                        "meta": {"model": requested, "via": "https://example.openai.azure.com"},
+                        "http": {"content_type": "application/json", "body": '{"model":"actual-model"}'},
+                    },
+                ),
                 ("old", {"text": "legacy"}),
             ):
                 (path / f"{key}.json").write_text(json.dumps(data))
@@ -130,10 +179,21 @@ class DashboardCacheTests(unittest.TestCase):
         self.assertEqual(entries["old"].answered_by, "Unknown")
 
     def test_cache_panel_wraps_metadata_and_pretty_prints_json(self):
-        entry = ui.CacheEntry(key="test", saved=1700000000, model="gpt-6.1-sol", project="長いプロジェクト " * 12,
-                              asked="Question " * 25, label="", answer='{"changes":[{"field":"名称","value":7}]}',
-                              size=10, used=1, last_used=1700000000, answered_by="Claude Code (Sonnet)",
-                              tokens_in=20013, tokens_out=379)
+        entry = ui.CacheEntry(
+            key="test",
+            saved=1700000000,
+            model="gpt-6.1-sol",
+            project="長いプロジェクト " * 12,
+            asked="Question " * 25,
+            label="",
+            answer='{"changes":[{"field":"名称","value":7}]}',
+            size=10,
+            used=1,
+            last_used=1700000000,
+            answered_by="Claude Code (Sonnet)",
+            tokens_in=20013,
+            tokens_out=379,
+        )
         colors = dict.fromkeys(("accent", "text", "muted", "name", "ok", "border"), 0)
         for width in (65, 170):
             with self.subTest(width=width):
@@ -157,10 +217,12 @@ class DashboardCacheTests(unittest.TestCase):
                 db.executescript(ui.SCHEMA)
                 db.execute("INSERT INTO calls (at, model) VALUES (1, 'old')")
             journal = ui.Journal(path)
-            journal.record(None, ui.Call(2, "new", "openai", "FRESH", 1, 200, "", "test",
-                                         answered_by="Claude Code (Sonnet)"))
-            self.assertEqual([(c.model, c.answered_by) for c in journal.calls()],
-                             [("old", ""), ("new", "Claude Code (Sonnet)")])
+            journal.record(
+                None, ui.Call(2, "new", "openai", "FRESH", 1, 200, "", "test", answered_by="Claude Code (Sonnet)")
+            )
+            self.assertEqual(
+                [(c.model, c.answered_by) for c in journal.calls()], [("old", ""), ("new", "Claude Code (Sonnet)")]
+            )
 
     def test_journal_reads_legacy_agent_source_as_fresh(self):
         with tempfile.TemporaryDirectory() as folder:

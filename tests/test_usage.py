@@ -2,6 +2,7 @@ import json
 import unittest
 
 import _bootstrap  # noqa: F401
+
 from mockingbird.api import responses
 from mockingbird.api.providers import bedrock, google
 from mockingbird.core import agent
@@ -16,24 +17,40 @@ class UsageTests(unittest.TestCase):
         self.assertEqual(dashboard.cached_tokens({"usage": {"prompt_tokens": True}}), (None, None))
 
     def test_cached_real_json_and_stream_usage(self):
-        real = {"http": {"content_type": "application/json", "body": json.dumps({
-            "usage": {"prompt_tokens": 10, "completion_tokens": 3}})}}
+        real = {
+            "http": {
+                "content_type": "application/json",
+                "body": json.dumps({"usage": {"prompt_tokens": 10, "completion_tokens": 3}}),
+            }
+        }
         self.assertEqual(dashboard.cached_tokens(real), (10, 3))
         events = [
             {"type": "message_start", "message": {"usage": {"input_tokens": 10, "cache_read_input_tokens": 5}}},
             {"type": "message_delta", "usage": {"output_tokens": 4}},
         ]
-        stream = {"http": {"content_type": "text/event-stream",
-                           "body": "".join("data: " + json.dumps(event) + "\n\n" for event in events)}}
+        stream = {
+            "http": {
+                "content_type": "text/event-stream",
+                "body": "".join("data: " + json.dumps(event) + "\n\n" for event in events),
+            }
+        }
         self.assertEqual(dashboard.cached_tokens(stream), (15, 4))
-        self.assertEqual(dashboard.cached_tokens({"http": {"content_type": "application/json", "body": "bad"}}),
-                         (None, None))
+        self.assertEqual(
+            dashboard.cached_tokens({"http": {"content_type": "application/json", "body": "bad"}}), (None, None)
+        )
 
     def test_claude_usage_and_provider_responses(self):
-        event = {"type": "result", "result": '{"text":"hello"}',
-                 "usage": {"input_tokens": 10, "cache_read_input_tokens": 20,
-                           "cache_creation_input_tokens": 5, "output_tokens": 3},
-                 "total_cost_usd": 0.01}
+        event = {
+            "type": "result",
+            "result": '{"text":"hello"}',
+            "usage": {
+                "input_tokens": 10,
+                "cache_read_input_tokens": 20,
+                "cache_creation_input_tokens": 5,
+                "output_tokens": 3,
+            },
+            "total_cost_usd": 0.01,
+        }
         text, usage = agent.claude_output(json.dumps(event))
         ans = {**agent.parse_answer(text), "usage": usage}
         req = {"model": "test", "messages": []}

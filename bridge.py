@@ -6,7 +6,7 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent
 sys.path.insert(0, str(ROOT / "src"))  # the package sits in src/, even via the ~/.local/bin link
-from mockingbird.cli import main  # noqa: E402
+from mockingbird.cli import main
 
 if __name__ == "__main__":
     sys.exit(main())

@@ -5,19 +5,20 @@ import importlib.util
 import io
 import json
 import os
-from pathlib import Path
 import subprocess
 import sys
 import tempfile
 import threading
 import time
 import unittest
+import urllib.error
+import urllib.request
+from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import patch
-import urllib.request, urllib.error
-import shlex
 
 import _bootstrap  # noqa: F401  (puts src/ on sys.path before the package imports)
+
 from mockingbird import cli
 from mockingbird.api import server
 from mockingbird.core import agent, answers, state, store
@@ -28,7 +29,8 @@ BRIDGE = ROOT / "bridge.py"
 
 # A user-level hook may already be installed and loaded by Python's .pth file. Test the checkout's copy, not that one.
 _spec = importlib.util.spec_from_file_location(
-    "mockingbird_hook_repo", Path(__file__).resolve().parents[1] / "mockingbird_hook.py")
+    "mockingbird_hook_repo", Path(__file__).resolve().parents[1] / "hook" / "mockingbird_hook.py"
+)
 hook = importlib.util.module_from_spec(_spec)
 _spec.loader.exec_module(hook)
 
@@ -38,9 +40,20 @@ class BridgeTests(unittest.TestCase):
         self.tmp = tempfile.TemporaryDirectory()
         self.addCleanup(self.tmp.cleanup)
         self.root = Path(self.tmp.name)
-        settings = dict(DIR=self.root, CACHE=self.root / "cache", AUTO="fake", REAL=False,
-                        REDACT=False, REPLAY=False, REPLAY_SCOPE="", NAMESPACE="", FAULTS=[], QUIET=True, JOURNAL=None,
-                        PROJECT_SESSION="")
+        settings = dict(
+            DIR=self.root,
+            CACHE=self.root / "cache",
+            AUTO="fake",
+            REAL=False,
+            REDACT=False,
+            REPLAY=False,
+            REPLAY_SCOPE="",
+            NAMESPACE="",
+            FAULTS=[],
+            QUIET=True,
+            JOURNAL=None,
+            PROJECT_SESSION="",
+        )
         self.settings = patch.multiple(state, **settings)
         self.settings.start()
         self.addCleanup(self.settings.stop)
@@ -52,6 +65,7 @@ class BridgeTests(unittest.TestCase):
         def run(i):
             barrier.wait(timeout=5)
             return fn(i)
+
         with concurrent.futures.ThreadPoolExecutor(8) as pool:
             return list(pool.map(run, range(8)))
 
@@ -63,8 +77,9 @@ class BridgeTests(unittest.TestCase):
         return f"http://127.0.0.1:{srv.server_port}"
 
     def post(self, url, req):
-        request = urllib.request.Request(url + "/v1/messages", json.dumps(req).encode(),
-                                         {"Content-Type": "application/json"})
+        request = urllib.request.Request(
+            url + "/v1/messages", json.dumps(req).encode(), {"Content-Type": "application/json"}
+        )
         with urllib.request.urlopen(request, timeout=10) as response:
             return json.load(response)
 
@@ -78,20 +93,29 @@ class BridgeTests(unittest.TestCase):
         self.fail("server did not finish handling the request")
 
     def test_parser_handles_prose_fences_and_extra_braces(self):
-        for text in ('prose {broken} ```json\n{"text":"nested {braces}"}\n``` extra {tail}',
-                     '{"text":"hello"} and {"extra":true}'):
+        for text in (
+            'prose {broken} ```json\n{"text":"nested {braces}"}\n``` extra {tail}',
+            '{"text":"hello"} and {"extra":true}',
+        ):
             with self.subTest(text=text):
                 self.assertIn("text", agent.parse_answer(text))
 
     def test_parser_rejects_invalid_shapes(self):
-        for text in ('nothing', '{"text":42}', '{"tool_calls":[null]}',
-                     '{"tool_calls":"bad"}', '{}', '{"error":"oops","status":"bad"}',
-                     '{"raw":[]}', '{"text":"hi","stop":{}}'):
+        for text in (
+            "nothing",
+            '{"text":42}',
+            '{"tool_calls":[null]}',
+            '{"tool_calls":"bad"}',
+            "{}",
+            '{"error":"oops","status":"bad"}',
+            '{"raw":[]}',
+            '{"text":"hi","stop":{}}',
+        ):
             with self.subTest(text=text), self.assertRaises(ValueError):
                 agent.parse_answer(text)
 
     def test_validation_survives_optimized_python(self):
-        code = 'from mockingbird.core.agent import parse_answer; parse_answer(\'{"text":42}\')'
+        code = "from mockingbird.core.agent import parse_answer; parse_answer('{\"text\":42}')"
         env = {**os.environ, "PYTHONPATH": str(ROOT / "src") + os.pathsep + os.environ.get("PYTHONPATH", "")}
         out = subprocess.run([sys.executable, "-O", "-c", code], capture_output=True, env=env)
         self.assertNotEqual(out.returncode, 0)
@@ -101,6 +125,7 @@ class BridgeTests(unittest.TestCase):
         def generate(*_):
             time.sleep(0.1)
             return {"text": "same answer"}
+
         with patch.object(agent, "run_auto", side_effect=generate) as auto:
             replies = self.parallel(lambda i: answers.get_answer("anthropic", "/v1/messages", self.req, str(i), None))
         self.assertEqual(auto.call_count, 1)
@@ -115,8 +140,11 @@ class BridgeTests(unittest.TestCase):
             with urllib.request.urlopen(url + "/health", timeout=5) as response:
                 return json.load(response)["cache_scope"]
 
-        with patch.object(state, "REAL", True), patch.object(state, "AUTO", ""), patch.object(
-                agent, "installed_agents", return_value=[("codex", "codex", "Codex")]):
+        with (
+            patch.object(state, "REAL", True),
+            patch.object(state, "AUTO", ""),
+            patch.object(agent, "installed_agents", return_value=[("codex", "codex", "Codex")]),
+        ):
             initial = scope()
             replay_scope = state.REPLAY_SCOPE
             self.assertTrue(initial)
@@ -149,8 +177,11 @@ class BridgeTests(unittest.TestCase):
         url = self.server()
         with urllib.request.urlopen(url + "/health", timeout=5) as response:
             before = json.load(response)["cache_scope"]
-        with patch.object(state, "REAL", True), patch.object(state, "AUTO", ""), patch.object(
-                agent, "installed_agents", return_value=[]):
+        with (
+            patch.object(state, "REAL", True),
+            patch.object(state, "AUTO", ""),
+            patch.object(agent, "installed_agents", return_value=[]),
+        ):
             replay_scope = state.REPLAY_SCOPE
             cli.rotate_mode({})
             self.assertEqual(state.REPLAY_SCOPE, replay_scope)
@@ -161,8 +192,7 @@ class BridgeTests(unittest.TestCase):
         state.REPLAY_SCOPE = "a" * 32
         url = self.server()
         other = {**self.req, "messages": [{"role": "user", "content": "other"}]}
-        with patch.object(agent, "run_auto", side_effect=[
-                {"text": "old"}, {"text": "other"}, {"text": "new"}]) as auto:
+        with patch.object(agent, "run_auto", side_effect=[{"text": "old"}, {"text": "other"}, {"text": "new"}]) as auto:
             self.assertEqual(self.post(url, self.req)["content"][0]["text"], "old")
             self.assertEqual(self.post(url, other)["content"][0]["text"], "other")
             self.wait_for_idle()
@@ -170,21 +200,42 @@ class BridgeTests(unittest.TestCase):
                 before = json.load(response)
             entries = dashboard.cache_entries(state.CACHE, [])
             entry = next(e for e in entries if e.asked == "private prompt")
-            board = SimpleNamespace(snapshot=SimpleNamespace(entries=[entry]),
-                                    stop=SimpleNamespace(set=lambda: None), refresh=lambda: None, run=lambda: None)
+            board = SimpleNamespace(
+                snapshot=SimpleNamespace(entries=[entry]),
+                stop=SimpleNamespace(set=lambda: None),
+                refresh=lambda: None,
+                run=lambda: None,
+            )
 
             class Keys:
                 keys = iter((ord("x"), ord("x"), ord("q")))
-                def nodelay(self, _): pass
-                def keypad(self, _): pass
-                def getch(self): return next(self.keys)
 
-            with patch.object(dashboard, "Board", return_value=board), patch.object(dashboard.threading, "Thread"), \
-                    patch.object(dashboard.curses, "wrapper", side_effect=lambda f: f(Keys())), \
-                    patch.object(dashboard.curses, "curs_set"), patch.object(dashboard.curses, "mousemask"), \
-                    patch.object(dashboard.curses, "napms"), patch.object(dashboard, "_colours"), patch.object(dashboard, "draw"):
-                dashboard.run(None, {}, page=2, cache_dir=state.CACHE,
-                              delete_entry=lambda key: cli.delete_cached_answer(state.CACHE, key))
+                def nodelay(self, _):
+                    pass
+
+                def keypad(self, _):
+                    pass
+
+                def getch(self):
+                    return next(self.keys)
+
+            with (
+                patch.object(dashboard, "Board", return_value=board),
+                patch.object(dashboard.threading, "Thread"),
+                patch.object(dashboard.curses, "wrapper", side_effect=lambda f: f(Keys())),
+                patch.object(dashboard.curses, "curs_set"),
+                patch.object(dashboard.curses, "mousemask"),
+                patch.object(dashboard.curses, "napms"),
+                patch.object(dashboard, "_colours"),
+                patch.object(dashboard, "draw"),
+            ):
+                dashboard.run(
+                    None,
+                    {},
+                    page=2,
+                    cache_dir=state.CACHE,
+                    delete_entry=lambda key: cli.delete_cached_answer(state.CACHE, key),
+                )
             with urllib.request.urlopen(url + "/health", timeout=5) as response:
                 after = json.load(response)
             self.assertNotEqual(before["cache_scope"], after["cache_scope"])
@@ -217,8 +268,10 @@ class BridgeTests(unittest.TestCase):
             self.wait_for_idle()
             return response
 
-        with patch.object(agent, "installed_agents", return_value=options), patch.object(
-                agent, "run_auto", side_effect=[{"text": "A1"}, {"text": "B"}, {"text": "A2"}]) as auto:
+        with (
+            patch.object(agent, "installed_agents", return_value=options),
+            patch.object(agent, "run_auto", side_effect=[{"text": "A1"}, {"text": "B"}, {"text": "A2"}]) as auto,
+        ):
             self.assertEqual(text(), "A1")
             self.assertEqual(text(), "A1")
             original = {path: path.read_bytes() for path in state.CACHE.glob("*.json")}
@@ -237,8 +290,11 @@ class BridgeTests(unittest.TestCase):
             self.assertEqual(auto.call_count, 3)
             recorded_files = set(state.CACHE.glob("*.json"))
             self.assertEqual(len(recorded_files), 3)
-            with patch.object(state, "REPLAY", True), patch.object(state, "REPLAY_SCOPE", scope_b), patch.object(
-                    state, "AUTO", agent.auto_cmd("sonnet")):
+            with (
+                patch.object(state, "REPLAY", True),
+                patch.object(state, "REPLAY_SCOPE", scope_b),
+                patch.object(state, "AUTO", agent.auto_cmd("sonnet")),
+            ):
                 self.assertEqual(text(), "B")
             with patch.object(state, "REPLAY", True), patch.object(state, "REPLAY_SCOPE", scope_a2):
                 self.assertEqual(text(), "A2")
@@ -248,9 +304,13 @@ class BridgeTests(unittest.TestCase):
             self.assertEqual(saved_scopes, {None, scope_b, scope_a2})
 
         env = {k: v for k, v in os.environ.items() if not k.startswith("BRIDGE_")}
-        env.update(PYTHONPATH=str(ROOT / "src"), BRIDGE_CACHE=str(state.CACHE),
-                   BRIDGE_DIR=str(self.root / "child-queue"), BRIDGE_REPLAY_SCOPE=scope_b)
-        code = """
+        env.update(
+            PYTHONPATH=str(ROOT / "src"),
+            BRIDGE_CACHE=str(state.CACHE),
+            BRIDGE_DIR=str(self.root / "child-queue"),
+            BRIDGE_REPLAY_SCOPE=scope_b,
+        )
+        code = f"""
 import json, threading, urllib.request
 from mockingbird import cli
 from mockingbird.api import server
@@ -259,13 +319,13 @@ state.QUIET = True
 cli.configure(["--replay", "--model", "sonnet"])
 srv = server.serve(0)
 threading.Thread(target=srv.serve_forever, daemon=True).start()
-req = urllib.request.Request("http://127.0.0.1:%%d/v1/messages" %% srv.server_port,
-                             json.dumps(%r).encode(), {"Content-Type":"application/json"})
+req = urllib.request.Request("http://127.0.0.1:%d/v1/messages" % srv.server_port,
+                             json.dumps({self.req!r}).encode(), {{"Content-Type":"application/json"}})
 with urllib.request.urlopen(req, timeout=5) as response:
     print(json.load(response)["content"][0]["text"])
 srv.shutdown()
 srv.server_close()
-""" % self.req
+"""
         replay = subprocess.run([sys.executable, "-c", code], env=env, capture_output=True, text=True, timeout=10)
         self.assertEqual(replay.returncode, 0, replay.stderr)
         self.assertEqual(replay.stdout.strip(), "B")
@@ -284,8 +344,10 @@ srv.server_close()
             (200, "application/json", b'{"content":[{"type":"text","text":"real-one"}]}'),
             (200, "application/json", b'{"content":[{"type":"text","text":"real-two"}]}'),
         ]
-        with patch.object(agent, "installed_agents", return_value=options), patch.object(
-                server, "forward", side_effect=replies) as forward:
+        with (
+            patch.object(agent, "installed_agents", return_value=options),
+            patch.object(server, "forward", side_effect=replies) as forward,
+        ):
             self.assertEqual(text(), "real-one")
             self.assertEqual(text(), "real-one")
             cli.rotate_mode({})
@@ -316,8 +378,10 @@ srv.server_close()
         real_file.write_text(real_data)
         state.REPLAY = True
         url = self.server()
-        with patch.object(agent, "run_auto", side_effect=AssertionError("offline")), patch.object(
-                server, "forward", side_effect=AssertionError("offline")):
+        with (
+            patch.object(agent, "run_auto", side_effect=AssertionError("offline")),
+            patch.object(server, "forward", side_effect=AssertionError("offline")),
+        ):
             self.assertEqual(self.post(url, self.req)["content"][0]["text"], "standin fixture")
             state.REAL = True
             self.assertEqual(self.post(url, self.req)["content"][0]["text"], "real fixture")
@@ -343,7 +407,9 @@ srv.server_close()
         with patch.object(state, "REDACT", True), patch.object(agent, "run_auto", return_value={"text": "new"}) as auto:
             self.assertIsNone(store.cache_file(self.req))
             for i in range(2):
-                self.assertEqual(answers.get_answer("anthropic", "/v1/messages", self.req, str(i), None)[0], {"text": "new"})
+                self.assertEqual(
+                    answers.get_answer("anthropic", "/v1/messages", self.req, str(i), None)[0], {"text": "new"}
+                )
         self.assertEqual(auto.call_count, 2)
         self.assertEqual(list(state.CACHE.iterdir()), before)
 
@@ -361,6 +427,7 @@ srv.server_close()
         def forward(*_):
             time.sleep(0.1)
             return 200, "application/json", b'{"content":[{"type":"text","text":"real"}]}'
+
         with patch.object(server, "forward", side_effect=forward) as upstream:
             replies = self.parallel(lambda _: self.post(url, self.req))
         self.assertEqual(upstream.call_count, 1)
@@ -378,8 +445,10 @@ srv.server_close()
             record(*args)
             recorded.set()
 
-        with patch.object(state.JOURNAL, "record", side_effect=finish), \
-                patch.object(agent, "run_auto", return_value={"text": "synthetic"}):
+        with (
+            patch.object(state.JOURNAL, "record", side_effect=finish),
+            patch.object(agent, "run_auto", return_value={"text": "synthetic"}),
+        ):
             self.post(url, self.req)
             self.assertTrue(recorded.wait(timeout=5))
         call = state.JOURNAL.calls()[0]
@@ -396,9 +465,13 @@ srv.server_close()
         def finish(*args):
             record(*args)
             recorded.set()
-        with patch.object(state, "QUIET", False), patch("sys.stderr", output), patch.object(
-                server, "forward", return_value=(200, "application/json", b'{"text":"private answer"}')), patch.object(
-                state.JOURNAL, "record", side_effect=finish):
+
+        with (
+            patch.object(state, "QUIET", False),
+            patch("sys.stderr", output),
+            patch.object(server, "forward", return_value=(200, "application/json", b'{"text":"private answer"}')),
+            patch.object(state.JOURNAL, "record", side_effect=finish),
+        ):
             self.post(url, self.req)
             self.assertTrue(recorded.wait(timeout=5))  # history is recorded after sending the response
         self.assertFalse(state.CACHE.exists())
@@ -409,10 +482,9 @@ srv.server_close()
         self.assertEqual(calls[0].key, "")
 
     def test_hook_requires_opt_in_at_import(self):
-        code = ('import sys; before = list(sys.meta_path); import mockingbird_hook; '
-                'assert sys.meta_path == before')
+        code = "import sys; before = list(sys.meta_path); import mockingbird_hook; assert sys.meta_path == before"
         env = {k: v for k, v in os.environ.items() if k != "MOCKINGBIRD_ENABLED"}
-        subprocess.run([sys.executable, "-c", code], env=env, cwd=ROOT, check=True)
+        subprocess.run([sys.executable, "-c", code], env=env, cwd=ROOT / "hook", check=True)
 
     def test_hook_requires_opt_in_for_each_redirect(self):
         class URL:
@@ -420,6 +492,7 @@ srv.server_close()
 
             def copy_with(self, **kwargs):
                 return type("URL", (), kwargs)()
+
         req = type("Request", (), {"url": URL(), "headers": {}})()
         with patch.object(hook, "bridge_port", return_value=8787), patch.dict(os.environ, {}, clear=True):
             hook._redirect(req)
@@ -429,14 +502,19 @@ srv.server_close()
             self.assertEqual(req.url.host, "127.0.0.1")
 
     def test_child_cli_cannot_inherit_hook_opt_in(self):
-        with patch.dict(os.environ, MOCKINGBIRD_ENABLED="1", OPENAI_BASE_URL="http://127.0.0.1:8787/v1"), patch.object(
-                state, "BRIDGE_PORTS", {8787}):
+        with (
+            patch.dict(os.environ, MOCKINGBIRD_ENABLED="1", OPENAI_BASE_URL="http://127.0.0.1:8787/v1"),
+            patch.object(state, "BRIDGE_PORTS", {8787}),
+        ):
             child = agent._child_env()
         self.assertNotIn("MOCKINGBIRD_ENABLED", child)
         self.assertNotIn("OPENAI_BASE_URL", child)
 
     def test_child_cli_preserves_unrelated_local_provider_proxy(self):
-        with patch.dict(os.environ, ANTHROPIC_BASE_URL="http://localhost:20128"), patch.object(state, "BRIDGE_PORTS", {8787}):
+        with (
+            patch.dict(os.environ, ANTHROPIC_BASE_URL="http://localhost:20128"),
+            patch.object(state, "BRIDGE_PORTS", {8787}),
+        ):
             self.assertEqual(agent._child_env()["ANTHROPIC_BASE_URL"], "http://localhost:20128")
 
     def test_global_hook_upgrade_is_guarded_idempotent_and_reversible(self):
@@ -452,13 +530,16 @@ srv.server_close()
         self.assertEqual(rc.read_text(), original)
 
     def _offer_hook(self, cwd, answer=None, *, interactive=True, side_effect=None):
-        """Run offer_project_hook with hook installers and input mocked; return (result, hook, hook_global, out)."""
+        """Run offer_project_hook with hook installers and input mocked; return (result, hook, hook_global, ask, out)."""
         out = io.StringIO()
-        with patch.object(cli, "HOOK_DIR", self.root / "hook"), \
-                patch.object(cli, "hook") as hook_install, patch.object(cli, "hook_global") as global_install, \
-                patch.dict(os.environ, {"VIRTUAL_ENV": ""}), \
-                patch("builtins.input", side_effect=side_effect, return_value=answer) as ask, \
-                contextlib.redirect_stdout(out):
+        with (
+            patch.object(cli, "HOOK_DIR", self.root / "hook"),
+            patch.object(cli, "hook") as hook_install,
+            patch.object(cli, "hook_global") as global_install,
+            patch.dict(os.environ, {"VIRTUAL_ENV": ""}),
+            patch("builtins.input", side_effect=side_effect, return_value=answer) as ask,
+            contextlib.redirect_stdout(out),
+        ):
             result = cli.offer_project_hook(cwd, interactive=interactive)
         return result, hook_install, global_install, ask, out.getvalue()
 
@@ -513,8 +594,7 @@ srv.server_close()
         self.assertIn("new terminal", out)
 
     def test_offer_hook_eof_continues_without_hook(self):
-        result, hook_install, global_install, _ask, out = self._offer_hook(
-            self.root, side_effect=EOFError)
+        result, hook_install, global_install, _ask, out = self._offer_hook(self.root, side_effect=EOFError)
         self.assertFalse(result)
         hook_install.assert_not_called()
         global_install.assert_not_called()
@@ -526,8 +606,12 @@ srv.server_close()
         cwd = Path.cwd()
         try:
             os.chdir(self.root)
-            with patch.object(cli, "hook") as hook_install, patch.object(cli, "hook_global") as global_install, \
-                    patch.dict(os.environ, {"VIRTUAL_ENV": ""}), contextlib.redirect_stdout(out):
+            with (
+                patch.object(cli, "hook") as hook_install,
+                patch.object(cli, "hook_global") as global_install,
+                patch.dict(os.environ, {"VIRTUAL_ENV": ""}),
+                contextlib.redirect_stdout(out),
+            ):
                 if via_main:
                     cli.main(args)
                 else:
@@ -567,8 +651,11 @@ srv.server_close()
         global_install.assert_not_called()
 
     def test_install_with_two_args_exits(self):
-        with patch.object(cli, "hook") as hook_install, patch.object(cli, "hook_global") as global_install, \
-                self.assertRaises(SystemExit):
+        with (
+            patch.object(cli, "hook") as hook_install,
+            patch.object(cli, "hook_global") as global_install,
+            self.assertRaises(SystemExit),
+        ):
             cli.install_hook(["a", "b"])
         hook_install.assert_not_called()
         global_install.assert_not_called()
@@ -578,10 +665,14 @@ srv.server_close()
 
         def download(url, **_):
             urls.append(url)
-            return io.BytesIO(b'{"tag_name":"v99.0.0"}' if len(urls) == 1 else b'VERSION=99.0.0\n')
-        with patch("urllib.request.urlopen", side_effect=download), patch.dict(
-                os.environ, MOCKINGBIRD_SRC="untrusted", MOCKINGBIRD_BASE="untrusted"), patch.object(
-                cli.subprocess, "run") as run, self.assertRaises(SystemExit) as exit_status:
+            return io.BytesIO(b'{"tag_name":"v99.0.0"}' if len(urls) == 1 else b"VERSION=99.0.0\n")
+
+        with (
+            patch("urllib.request.urlopen", side_effect=download),
+            patch.dict(os.environ, MOCKINGBIRD_SRC="untrusted", MOCKINGBIRD_BASE="untrusted"),
+            patch.object(cli.subprocess, "run") as run,
+            self.assertRaises(SystemExit) as exit_status,
+        ):
             run.return_value.returncode = 0
             cli.update()
         self.assertEqual(exit_status.exception.code, 0)
@@ -592,16 +683,23 @@ srv.server_close()
 
     def test_update_rejects_invalid_tag_or_mismatched_installer(self):
         for tag, script in (("main", "VERSION=99.0.0"), ("v99.0.0", "VERSION=1.0.0")):
-            with self.subTest(tag=tag), patch("urllib.request.urlopen", side_effect=[
-                    io.BytesIO(json.dumps({"tag_name": tag}).encode()), io.BytesIO(script.encode())]), patch.object(
-                    cli.subprocess, "run") as run, self.assertRaises(SystemExit):
+            with (
+                self.subTest(tag=tag),
+                patch(
+                    "urllib.request.urlopen",
+                    side_effect=[io.BytesIO(json.dumps({"tag_name": tag}).encode()), io.BytesIO(script.encode())],
+                ),
+                patch.object(cli.subprocess, "run") as run,
+                self.assertRaises(SystemExit),
+            ):
                 cli.update()
             run.assert_not_called()
 
     def test_legacy_selftest(self):
         env = {k: v for k, v in os.environ.items() if not k.startswith("BRIDGE_") and k != "MOCKINGBIRD_ENABLED"}
-        result = subprocess.run([sys.executable, str(BRIDGE), "selftest"], env=env,
-                                capture_output=True, text=True, timeout=60)
+        result = subprocess.run(
+            [sys.executable, str(BRIDGE), "selftest"], env=env, capture_output=True, text=True, timeout=60
+        )
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
 
     def test_cache_isolates_backend_effort_api_and_namespace(self):
@@ -623,7 +721,9 @@ srv.server_close()
             answers.get_answer("anthropic", "/v1/messages", self.req, "record", None)
         state.REPLAY = True
         with patch.object(agent, "run_auto", side_effect=AssertionError("must be offline")):
-            self.assertEqual(answers.get_answer("anthropic", "/v1/messages", self.req, "hit", None), ({"text": "saved"}, "CACHE"))
+            self.assertEqual(
+                answers.get_answer("anthropic", "/v1/messages", self.req, "hit", None), ({"text": "saved"}, "CACHE")
+            )
             miss, _ = answers.get_answer("anthropic", "/v1/messages", {**self.req, "max_tokens": 9}, "miss", None)
         self.assertEqual(miss["status"], 409)
 
@@ -643,8 +743,13 @@ srv.server_close()
         error.exception.close()
 
     def test_real_cache_isolates_azure_deployment_and_api_version(self):
-        a = store.live_key(self.req, "https://example.openai.azure.com", "/openai/deployments/a/chat/completions?api-version=1")
-        for path in ("/openai/deployments/b/chat/completions?api-version=1", "/openai/deployments/a/chat/completions?api-version=2"):
+        a = store.live_key(
+            self.req, "https://example.openai.azure.com", "/openai/deployments/a/chat/completions?api-version=1"
+        )
+        for path in (
+            "/openai/deployments/b/chat/completions?api-version=1",
+            "/openai/deployments/a/chat/completions?api-version=2",
+        ):
             self.assertNotEqual(a, store.live_key(self.req, "https://example.openai.azure.com", path))
 
     def test_replay_rejects_disabled_cache_and_redaction(self):
@@ -671,8 +776,16 @@ srv.server_close()
 
     def test_fault_file_validation(self):
         path = self.root / "faults.json"
-        for bad in ({}, [1], [{"delay": -1}], [{"delay": float("nan")}], [{"status": 100}],
-                    [{"body": {}}], [{"body": "x", "error": "y"}], [{"unknown": 1}]):
+        for bad in (
+            {},
+            [1],
+            [{"delay": -1}],
+            [{"delay": float("nan")}],
+            [{"status": 100}],
+            [{"body": {}}],
+            [{"body": "x", "error": "y"}],
+            [{"unknown": 1}],
+        ):
             path.write_text(json.dumps(bad))
             with self.subTest(bad=bad), self.assertRaises(SystemExit):
                 cli.configure(["--faults", str(path)])
@@ -683,12 +796,19 @@ srv.server_close()
     def runner(self, code, *options):
         env = {k: v for k, v in os.environ.items() if not k.startswith("BRIDGE_") and k != "MOCKINGBIRD_ENABLED"}
         env.update(BRIDGE_CACHE=str(self.root / "cache"), XDG_STATE_HOME=str(self.root / "state"))
-        return subprocess.run([sys.executable, str(BRIDGE), "run", *options, "--",
-                               sys.executable, "-c", code], env=env, capture_output=True, text=True, timeout=30)
+        return subprocess.run(
+            [sys.executable, str(BRIDGE), "run", *options, "--", sys.executable, "-c", code],
+            env=env,
+            capture_output=True,
+            text=True,
+            timeout=30,
+        )
 
     def test_runner_scopes_routing_preserves_exit_and_stops_bridge(self):
-        code = ('import os,json,sys; print(json.dumps({k:os.environ[k] for k in '
-                '["OPENAI_BASE_URL","MOCKINGBIRD_STATE","PYTHONPATH","OPENAI_API_KEY"]})); sys.exit(7)')
+        code = (
+            "import os,json,sys; print(json.dumps({k:os.environ[k] for k in "
+            '["OPENAI_BASE_URL","MOCKINGBIRD_STATE","PYTHONPATH","OPENAI_API_KEY"]})); sys.exit(7)'
+        )
         state_before = state.STATE.read_bytes() if state.STATE.exists() else None
         result = self.runner(code, "--auto", "true")
         self.assertEqual(result.returncode, 7, result.stderr)
@@ -701,15 +821,15 @@ srv.server_close()
         self.assertEqual(state.STATE.read_bytes() if state.STATE.exists() else None, state_before)
 
     def test_runner_hook_redirects_hardcoded_provider_urls(self):
-        (self.root / "httpx.py").write_text('''
+        (self.root / "httpx.py").write_text("""
 class Client:
     def send(self, request, **kw):
         return request.url.host
 class AsyncClient:
     async def send(self, request, **kw):
         return request.url.host
-''')
-        code = f'''
+""")
+        code = f"""
 import sys, asyncio
 sys.path.insert(0, {str(self.root)!r})
 import httpx
@@ -721,12 +841,12 @@ class Request:
     url, headers = URL(), {{}}
 assert httpx.Client().send(Request()) == "127.0.0.1"
 assert asyncio.run(httpx.AsyncClient().send(Request())) == "127.0.0.1"
-'''
+"""
         result = self.runner(code, "--auto", "true")
         self.assertEqual(result.returncode, 0, result.stderr)
 
     def test_hook_only_keeps_https_endpoint_and_blocks_provider_fallback(self):
-        code = '''
+        code = """
 import os
 from unittest.mock import patch
 from urllib.parse import urlsplit
@@ -746,7 +866,7 @@ with patch.object(hook, "bridge_port", return_value=None):
         pass
     else:
         raise AssertionError("provider fallback should be blocked")
-'''
+"""
         with patch.dict(os.environ, {"AZURE_OPENAI_ENDPOINT": "https://synthetic.openai.azure.com"}):
             result = self.runner(code, "--auto", "true", "--hook-only")
         self.assertEqual(result.returncode, 0, result.stderr)
@@ -754,17 +874,18 @@ with patch.object(hook, "bridge_port", return_value=None):
     def test_project_opt_in_is_scoped_and_private_runs_ignore_it(self):
         env = {k: v for k, v in os.environ.items() if k != "BRIDGE_STATE"}
         code = (
-            'from unittest.mock import patch; from mockingbird.cli import project_bridge; '
-            'from pathlib import Path; '
-            'assert project_bridge() is None; '
+            "from unittest.mock import patch; from mockingbird.cli import project_bridge; "
+            "from pathlib import Path; "
+            "assert project_bridge() is None; "
             'Path(".mockingbird.json").write_text(\'{"auto_route": "azure-openai"}\'); '
             'assert project_bridge() == Path.cwd() / ".llm-bridge/active.json"; '
             'p = patch.dict("os.environ", {"BRIDGE_STATE": "private.json"}); p.start(); '
-            'assert project_bridge() is None'
+            "assert project_bridge() is None"
         )
         env["PYTHONPATH"] = str(ROOT / "src")
-        result = subprocess.run([sys.executable, "-c", code], env=env, cwd=self.root,
-                                capture_output=True, text=True, timeout=10)
+        result = subprocess.run(
+            [sys.executable, "-c", code], env=env, cwd=self.root, capture_output=True, text=True, timeout=10
+        )
         self.assertEqual(result.returncode, 0, result.stderr)
 
     def test_project_serve_removes_empty_registration_folder_on_exit(self):
@@ -792,9 +913,12 @@ with patch.object(hook, "bridge_port", return_value=None):
         previous = os.getcwd()
         os.chdir(folder)
         try:
-            with patch.dict(os.environ, env, clear=True), \
-                    patch.object(server, "serve", return_value=StubServer()), \
-                    patch.object(cli.log, "log"), patch.multiple(state, AUTO="", PROJECT_SESSION=""):
+            with (
+                patch.dict(os.environ, env, clear=True),
+                patch.object(server, "serve", return_value=StubServer()),
+                patch.object(cli.log, "log"),
+                patch.multiple(state, AUTO="", PROJECT_SESSION=""),
+            ):
                 cli.main(["serve", "--plain"])
         finally:
             os.chdir(previous)
@@ -820,8 +944,10 @@ with patch.object(hook, "bridge_port", return_value=None):
         self.assertEqual((foreign / "notes.txt").read_text(), "keep me")
 
     def test_project_only_forwards_to_configured_azure_host(self):
-        with patch.object(state, "PROJECT_SESSION", "project"), \
-                patch.dict(os.environ, BRIDGE_UPSTREAM_OPENAI="https://override.example"):
+        with (
+            patch.object(state, "PROJECT_SESSION", "project"),
+            patch.dict(os.environ, BRIDGE_UPSTREAM_OPENAI="https://override.example"),
+        ):
             endpoint = "https://test-deployment.openai.azure.com"
             self.assertEqual(server.upstream_for("openai", {"x-mockingbird-upstream": endpoint}), endpoint)
             self.assertIsNone(server.upstream_for("openai", {}))
@@ -847,8 +973,12 @@ with patch.object(hook, "bridge_port", return_value=None):
             cli.run_command(["--"])
 
     def test_runner_passes_command_help_without_intercepting_it(self):
-        result = subprocess.run([sys.executable, str(BRIDGE), "run", "--auto", "true", "--", sys.executable, "--help"],
-                                capture_output=True, text=True, timeout=20)
+        result = subprocess.run(
+            [sys.executable, str(BRIDGE), "run", "--auto", "true", "--", sys.executable, "--help"],
+            capture_output=True,
+            text=True,
+            timeout=20,
+        )
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertIn("PYTHONPATH", result.stdout)
 
@@ -857,13 +987,13 @@ with patch.object(hook, "bridge_port", return_value=None):
         legacy.mkdir()
         custom.mkdir()
         # Reproduce the old hook's chaining algorithm: it would find and re-enter the runner hook.
-        (legacy / "sitecustomize.py").write_text('''# mockingbird: old global hook
+        (legacy / "sitecustomize.py").write_text("""# mockingbird: old global hook
 import importlib.machinery, importlib.util, os, sys
 rest = [p for p in sys.path if os.path.abspath(p or os.curdir) != os.path.dirname(__file__)]
 spec = importlib.machinery.PathFinder.find_spec("sitecustomize", rest)
 if spec and spec.loader:
     spec.loader.exec_module(importlib.util.module_from_spec(spec))
-''')
+""")
         (custom / "sitecustomize.py").write_text('import os; os.environ["CUSTOM_STARTUP_RAN"] = "1"\n')
         with patch.dict(os.environ, PYTHONPATH=os.pathsep.join([str(legacy), str(custom)])):
             result = self.runner('import os; assert os.environ.get("CUSTOM_STARTUP_RAN") == "1"', "--auto", "true")
@@ -872,6 +1002,7 @@ if spec and spec.loader:
 
     def test_scripted_delay_can_trigger_a_client_timeout(self):
         import socket
+
         state.FAULTS = [{"delay": 0.1, "status": 503}]
         url = self.server()
         request = urllib.request.Request(url + "/v1/messages", json.dumps(self.req).encode())
@@ -881,6 +1012,7 @@ if spec and spec.loader:
     def test_http_body_size_and_length_are_validated_before_reading(self):
         import http.client
         from urllib.parse import urlsplit
+
         url = urlsplit(self.server())
         for size, expected in ((str(33 * 1024 * 1024), 413), ("-1", 400), ("invalid", 400)):
             with self.subTest(size=size):
@@ -895,12 +1027,17 @@ if spec and spec.loader:
 
     def test_runner_cleans_up_after_interrupt(self):
         import signal
+
         env = {k: v for k, v in os.environ.items() if not k.startswith("BRIDGE_")}
         env["XDG_STATE_HOME"] = str(self.root / "state")
         ready = self.root / "ready"
         code = f'import os,time; from pathlib import Path; Path({str(ready)!r}).write_text(os.environ["MOCKINGBIRD_STATE"]); time.sleep(60)'
-        process = subprocess.Popen([sys.executable, str(BRIDGE), "run", "--auto", "true", "--", sys.executable, "-c", code],
-                                   env=env, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        process = subprocess.Popen(
+            [sys.executable, str(BRIDGE), "run", "--auto", "true", "--", sys.executable, "-c", code],
+            env=env,
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+        )
         try:
             deadline = time.monotonic() + 10
             while not ready.exists() and time.monotonic() < deadline:

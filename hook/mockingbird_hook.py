@@ -5,6 +5,7 @@ Azure OpenAI APIs go to the bridge instead. When the bridge stops, calls go to t
 process that is already running. Covers the official `anthropic` and `openai` SDKs and anything built on them.
 Install or remove it with `bridge.py hook install|uninstall <python>`. Never install it in a production environment.
 """
+
 import json
 import os
 import re
@@ -13,8 +14,13 @@ from urllib.parse import urlsplit, urlunsplit
 
 STATE = os.environ.get("MOCKINGBIRD_STATE", os.path.join(os.path.expanduser("~"), ".mockingbird", "active.json"))
 HOSTS = ("api.anthropic.com", "api.openai.com", "generativelanguage.googleapis.com", "aiplatform.googleapis.com")
-SUFFIXES = (".openai.azure.com", ".services.ai.azure.com", ".models.ai.azure.com", ".inference.ai.azure.com",
-            "-aiplatform.googleapis.com")
+SUFFIXES = (
+    ".openai.azure.com",
+    ".services.ai.azure.com",
+    ".models.ai.azure.com",
+    ".inference.ai.azure.com",
+    "-aiplatform.googleapis.com",
+)
 MODULES = ("httpx", "httpx2", "requests.sessions", "aiohttp.client", "botocore.httpsession", "google.auth._default")
 _announced = False
 
@@ -31,8 +37,11 @@ def bridge_port():
 
 
 def _provider(host):
-    return (host in HOSTS or host.endswith(SUFFIXES) or
-            bool(re.fullmatch(r"bedrock-runtime(?:-fips)?\.[a-z0-9-]+\.amazonaws\.com(?:\.cn)?", host)))
+    return (
+        host in HOSTS
+        or host.endswith(SUFFIXES)
+        or bool(re.fullmatch(r"bedrock-runtime(?:-fips)?\.[a-z0-9-]+\.amazonaws\.com(?:\.cn)?", host))
+    )
 
 
 def _announce(port):
@@ -75,8 +84,9 @@ def _redirect(request):
     if port is None:
         return
     host, original_port = request.url.host, request.url.port
-    request.headers["x-mockingbird-upstream"] = (f"{request.url.scheme}://{host}"
-                                                 + (f":{original_port}" if original_port else ""))
+    request.headers["x-mockingbird-upstream"] = f"{request.url.scheme}://{host}" + (
+        f":{original_port}" if original_port else ""
+    )
     request.url = request.url.copy_with(scheme="http", host="127.0.0.1", port=port)
     request.headers["host"] = f"127.0.0.1:{port}"
     _announce(port)
@@ -88,13 +98,16 @@ def _patch(httpx):
         original = httpx.default
         if getattr(original, "_mockingbird", False):
             return
+
         def default(*args, **kw):
             if os.environ.get("MOCKINGBIRD_ENABLED") == "1" and bridge_port() is not None:
                 from google.auth.credentials import AnonymousCredentials
+
                 credentials = AnonymousCredentials()
                 credentials.token = "bridge-dummy"
                 return credentials, os.environ.get("GOOGLE_CLOUD_PROJECT", "bridge-test-project")
             return original(*args, **kw)
+
         default._mockingbird = True
         httpx.default = default
         parent = sys.modules.get("google.auth")
@@ -106,9 +119,11 @@ def _patch(httpx):
         send = cls.send
         if getattr(send, "_mockingbird", False):
             return
+
         def patched(self, request, *args, **kw):
             _redirect(request)
             return send(self, request, *args, **kw)
+
         patched._mockingbird = True
         cls.send = patched
         return
@@ -116,12 +131,14 @@ def _patch(httpx):
         send = httpx.ClientSession._request
         if getattr(send, "_mockingbird", False):
             return
+
         async def patched(self, method, url, *args, **kw):
             headers = dict(kw.get("headers") or {})
             redirected = _redirect_url(url, headers)
             if redirected != url:
                 kw["headers"] = headers
             return await send(self, method, redirected, *args, **kw)
+
         patched._mockingbird = True
         httpx.ClientSession._request = patched
         return
@@ -137,13 +154,14 @@ def _patch(httpx):
         _redirect(request)
         return await asend(self, request, **kw)
 
-    setattr(patched_send, "_mockingbird", True)
-    setattr(patched_asend, "_mockingbird", True)
+    patched_send._mockingbird = True
+    patched_asend._mockingbird = True
     httpx.Client.send, httpx.AsyncClient.send = patched_send, patched_asend
 
 
 class _PatchOnImport:
     """Patches httpx/httpx2 right after the app imports them, so processes that never use them pay nothing."""
+
     busy = False
 
     def find_spec(self, name, path=None, target=None):
@@ -152,6 +170,7 @@ class _PatchOnImport:
         self.busy = True  # the lookup below walks sys.meta_path again and must skip us
         try:
             import importlib.util
+
             spec = importlib.util.find_spec(name)
         finally:
             self.busy = False
@@ -161,6 +180,7 @@ class _PatchOnImport:
             def exec_module(module):
                 run(module)
                 _patch(module)
+
             spec.loader.exec_module = exec_module
         return spec
 

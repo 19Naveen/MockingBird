@@ -47,8 +47,12 @@ def normalize_responses(req):
                 elif kind == "input_file":
                     if part.get("file_id") or part.get("file_url"):
                         raise InputError("file IDs and remote file URLs are unsupported; send inline data", 501)
-                    blocks.append({"type": "file", "file": {"filename": part.get("filename", ""),
-                                                               "file_data": part.get("file_data")}})
+                    blocks.append(
+                        {
+                            "type": "file",
+                            "file": {"filename": part.get("filename", ""), "file_data": part.get("file_data")},
+                        }
+                    )
                 else:
                     raise InputError(f"Responses content type {kind!r} is unsupported", 501)
             content = blocks
@@ -83,12 +87,23 @@ def responses_body(ans, req, rid):
     if cached:
         usage["input_tokens_details"] = {"cached_tokens": cached}
     incomplete = ans.get("stop") == "max_tokens"
-    message = {"id": "msg_bridge_" + rid, "type": "message", "role": "assistant", "status": "completed",
-               "content": [{"type": "output_text", "text": ans.get("text") or "", "annotations": []}]}
-    return {"id": "resp_bridge_" + rid, "object": "response", "created_at": int(time.time()),
-            "model": req.get("model", "bridge"), "status": "incomplete" if incomplete else "completed",
-            "output": [message], "usage": usage,
-            "incomplete_details": {"reason": "max_output_tokens"} if incomplete else None}
+    message = {
+        "id": "msg_bridge_" + rid,
+        "type": "message",
+        "role": "assistant",
+        "status": "completed",
+        "content": [{"type": "output_text", "text": ans.get("text") or "", "annotations": []}],
+    }
+    return {
+        "id": "resp_bridge_" + rid,
+        "object": "response",
+        "created_at": int(time.time()),
+        "model": req.get("model", "bridge"),
+        "status": "incomplete" if incomplete else "completed",
+        "output": [message],
+        "usage": usage,
+        "incomplete_details": {"reason": "max_output_tokens"} if incomplete else None,
+    }
 
 
 def _ids(req, prefix, n):
@@ -144,12 +159,21 @@ def anthropic_body(ans, req, rid):
         return ans["raw"]
     calls = ans.get("tool_calls") or []
     content = [{"type": "text", "text": ans["text"]}] if ans.get("text") else []
-    content += [{"type": "tool_use", "id": i, "name": t["name"], "input": t.get("input", {})}
-                for i, t in zip(_ids(req, "toolu_", len(calls)), calls)]
-    stop = ans.get("stop") or ("tool_use" if ans.get("tool_calls") else "end_turn")
-    return {"id": "msg_bridge_" + rid, "type": "message", "role": "assistant", "model": req.get("model", "bridge"),
-            "content": content, "stop_reason": stop, "stop_sequence": None,
-            "usage": anthropic_usage(ans)}
+    content += [
+        {"type": "tool_use", "id": i, "name": t["name"], "input": t.get("input", {})}
+        for i, t in zip(_ids(req, "toolu_", len(calls)), calls)
+    ]
+    stop = ans.get("stop") or ("tool_use" if calls else "end_turn")
+    return {
+        "id": "msg_bridge_" + rid,
+        "type": "message",
+        "role": "assistant",
+        "model": req.get("model", "bridge"),
+        "content": content,
+        "stop_reason": stop,
+        "stop_sequence": None,
+        "usage": anthropic_usage(ans),
+    }
 
 
 def openai_body(ans, req, rid):
@@ -158,14 +182,19 @@ def openai_body(ans, req, rid):
     msg = {"role": "assistant", "content": ans.get("text") or None}
     calls = ans.get("tool_calls") or []
     if calls:
-        msg["tool_calls"] = [{"id": i, "type": "function",
-                              "function": {"name": t["name"], "arguments": json.dumps(t.get("input", {}))}}
-                             for i, t in zip(_ids(req, "call_", len(calls)), calls)]
+        msg["tool_calls"] = [
+            {"id": i, "type": "function", "function": {"name": t["name"], "arguments": json.dumps(t.get("input", {}))}}
+            for i, t in zip(_ids(req, "call_", len(calls)), calls)
+        ]
     stop = ans.get("stop") or ("tool_use" if calls else "end_turn")
-    return {"id": "chatcmpl-bridge-" + rid, "object": "chat.completion", "created": int(time.time()),
-            "model": req.get("model", "bridge"),
-            "choices": [{"index": 0, "message": msg, "finish_reason": STOP_TO_OPENAI.get(stop, stop)}],
-            "usage": openai_usage(ans)}
+    return {
+        "id": "chatcmpl-bridge-" + rid,
+        "object": "chat.completion",
+        "created": int(time.time()),
+        "model": req.get("model", "bridge"),
+        "choices": [{"index": 0, "message": msg, "finish_reason": STOP_TO_OPENAI.get(stop, stop)}],
+        "usage": openai_usage(ans),
+    }
 
 
 def anthropic_sse(body):
@@ -182,8 +211,16 @@ def anthropic_sse(body):
             ev.append(("content_block_delta", {"type": "content_block_delta", "index": i, "delta": delta}))
         ev.append(("content_block_stop", {"type": "content_block_stop", "index": i}))
     delta_usage = {k: body["usage"][k] for k in ("output_tokens", "cost_usd") if k in body["usage"]}
-    ev.append(("message_delta", {"type": "message_delta", "delta": {"stop_reason": body["stop_reason"], "stop_sequence": None},
-                                 "usage": delta_usage}))
+    ev.append(
+        (
+            "message_delta",
+            {
+                "type": "message_delta",
+                "delta": {"stop_reason": body["stop_reason"], "stop_sequence": None},
+                "usage": delta_usage,
+            },
+        )
+    )
     ev.append(("message_stop", {"type": "message_stop"}))
     return "".join(f"event: {n}\ndata: {json.dumps(d)}\n\n" for n, d in ev)
 
@@ -194,11 +231,27 @@ def openai_sse(body, req=None):
     delta = {"role": "assistant", "content": m.get("content")}
     if m.get("tool_calls"):
         delta["tool_calls"] = [{"index": i, **t} for i, t in enumerate(m["tool_calls"])]
-    chunk = lambda d, f: {"id": body["id"], "object": "chat.completion.chunk", "created": body["created"],
-                          "model": body["model"], "choices": [{"index": 0, "delta": d, "finish_reason": f}]}
+
+    def chunk(d, f):
+        return {
+            "id": body["id"],
+            "object": "chat.completion.chunk",
+            "created": body["created"],
+            "model": body["model"],
+            "choices": [{"index": 0, "delta": d, "finish_reason": f}],
+        }
+
     parts = [chunk(delta, None), chunk({}, c["finish_reason"])]
     options = (req or {}).get("stream_options")
     if isinstance(options, dict) and options.get("include_usage"):
-        parts.append({"id": body["id"], "object": "chat.completion.chunk", "created": body["created"],
-                      "model": body["model"], "choices": [], "usage": body["usage"]})
+        parts.append(
+            {
+                "id": body["id"],
+                "object": "chat.completion.chunk",
+                "created": body["created"],
+                "model": body["model"],
+                "choices": [],
+                "usage": body["usage"],
+            }
+        )
     return "".join(f"data: {json.dumps(x)}\n\n" for x in parts) + "data: [DONE]\n\n"

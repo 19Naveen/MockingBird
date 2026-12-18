@@ -9,6 +9,7 @@ from types import SimpleNamespace
 from unittest.mock import patch
 
 import _bootstrap  # noqa: F401
+
 from mockingbird import cli
 from mockingbird.core import agent, state
 from mockingbird.ui import dashboard
@@ -93,8 +94,10 @@ class AgentChoiceTests(unittest.TestCase):
         self.assertEqual(agent.saved_agent(), "claude")
 
     def test_configure_without_agent_or_auto_exits_with_guidance(self):
-        with patch.object(agent, "default_spec", return_value=None), \
-                patch.multiple(state, REAL=False, REPLAY=False, AUTO=""):
+        with (
+            patch.object(agent, "default_spec", return_value=None),
+            patch.multiple(state, REAL=False, REPLAY=False, AUTO=""),
+        ):
             with self.assertRaises(SystemExit) as error:
                 cli.configure([])
         message = str(error.exception)
@@ -104,12 +107,10 @@ class AgentChoiceTests(unittest.TestCase):
     def test_configure_replay_and_real_need_no_installed_agent(self):
         cache = Path(self.tmp.name) / "cache"
         with patch.object(agent, "default_spec", return_value=None):
-            with patch.multiple(state, REAL=False, REPLAY=False, AUTO="", CACHE=cache,
-                                REDACT=False, REPLAY_SCOPE=""):
+            with patch.multiple(state, REAL=False, REPLAY=False, AUTO="", CACHE=cache, REDACT=False, REPLAY_SCOPE=""):
                 self.assertEqual(cli.configure(["--replay"]), (None, False))
                 self.assertTrue(state.REPLAY)
-            with patch.multiple(state, REAL=False, REPLAY=False, AUTO="", CACHE=cache,
-                                REDACT=False, REPLAY_SCOPE=""):
+            with patch.multiple(state, REAL=False, REPLAY=False, AUTO="", CACHE=cache, REDACT=False, REPLAY_SCOPE=""):
                 self.assertEqual(cli.configure(["--real"]), (None, False))
                 self.assertTrue(state.REAL)
                 self.assertEqual(state.AUTO, "")
@@ -117,16 +118,18 @@ class AgentChoiceTests(unittest.TestCase):
 
 def fake_opencode_models(models):
     """Patch `opencode models` to list the given provider/model ids."""
-    return patch.object(agent.subprocess, "run",
-                        return_value=SimpleNamespace(returncode=0, stdout="\n".join(models) + "\n", stderr=""))
+    return patch.object(
+        agent.subprocess, "run", return_value=SimpleNamespace(returncode=0, stdout="\n".join(models) + "\n", stderr="")
+    )
 
 
 class ProviderSpecTests(unittest.TestCase):
     def test_claude_default_and_model_with_effort(self):
         self.assertEqual(agent.provider_spec("claude"), "sonnet")
         self.assertEqual(agent.provider_spec("claude", "opus[low]"), "opus[low]")
-        self.assertTrue(agent.auto_cmd(agent.provider_spec("claude", "opus[low]")).startswith(
-            "claude -p --model opus --effort low"))
+        self.assertTrue(
+            agent.auto_cmd(agent.provider_spec("claude", "opus[low]")).startswith("claude -p --model opus --effort low")
+        )
 
     def test_codex_default_and_model_with_effort(self):
         self.assertEqual(agent.provider_spec("codex"), "codex")
@@ -156,7 +159,9 @@ class ProviderSpecTests(unittest.TestCase):
     def test_opencode_bare_model_exact_final_segment_and_claude_prefix(self):
         models = ["claude-agent/claude-opus-4-8", "claude-agent/claude-opus"]
         with fake_opencode_models(models):
-            self.assertEqual(agent.provider_spec("opencode", "claude-opus-4-8"), "opencode/claude-agent/claude-opus-4-8")
+            self.assertEqual(
+                agent.provider_spec("opencode", "claude-opus-4-8"), "opencode/claude-agent/claude-opus-4-8"
+            )
             self.assertEqual(agent.provider_spec("opencode", "opus-4-8"), "opencode/claude-agent/claude-opus-4-8")
             self.assertEqual(agent.provider_spec("opencode", "opus"), "opencode/claude-agent/claude-opus")
 
@@ -175,8 +180,7 @@ class ProviderSpecTests(unittest.TestCase):
                 agent.provider_spec("opencode", "opus")
 
     def test_configure_resolves_provider_and_model(self):
-        with fake_opencode_models(["claude-agent/opus", "openai/gpt-5"]), \
-                patch.multiple(state, REAL=False, AUTO=""):
+        with fake_opencode_models(["claude-agent/opus", "openai/gpt-5"]), patch.multiple(state, REAL=False, AUTO=""):
             spec, plain = cli.configure(["--provider", "opencode", "--model", "opus[low]"])
             self.assertFalse(plain)
             self.assertEqual(spec, "opencode/claude-agent/opus")
@@ -188,8 +192,7 @@ class ProviderSpecTests(unittest.TestCase):
             self.assertEqual(state.AUTO, agent.auto_cmd("sonnet"))
 
     def test_configure_provider_rejects_auto_and_real(self):
-        for args in (["--provider", "claude", "--auto", "custom"],
-                     ["--provider", "claude", "--real"]):
+        for args in (["--provider", "claude", "--auto", "custom"], ["--provider", "claude", "--real"]):
             with self.subTest(args=args), patch.multiple(state, REAL=False, AUTO=""):
                 with self.assertRaises(SystemExit):
                     cli.configure(args)
@@ -198,10 +201,15 @@ class ProviderSpecTests(unittest.TestCase):
 class ModeRotationTests(unittest.TestCase):
     def test_rotates_installed_backends_and_real(self):
         meta = {"mode": "real API, repeats replayed"}
-        with installed("claude", "codex", "opencode"), \
-                patch.object(state, "REAL", True), patch.object(state, "AUTO", ""), \
-                patch.object(state, "REPLAY", False), patch.object(state, "ACTIVE_REQUESTS", 0), \
-                patch.object(state, "CACHE_SCOPE", ""), patch.object(state, "REPLAY_SCOPE", ""):
+        with (
+            installed("claude", "codex", "opencode"),
+            patch.object(state, "REAL", True),
+            patch.object(state, "AUTO", ""),
+            patch.object(state, "REPLAY", False),
+            patch.object(state, "ACTIVE_REQUESTS", 0),
+            patch.object(state, "CACHE_SCOPE", ""),
+            patch.object(state, "REPLAY_SCOPE", ""),
+        ):
             cli.rotate_mode(meta)
             self.assertFalse(state.REAL)
             self.assertEqual(state.AUTO, agent.auto_cmd("sonnet"))
@@ -217,9 +225,13 @@ class ModeRotationTests(unittest.TestCase):
     def test_replay_and_active_calls_prevent_switching(self):
         for replay, active in ((True, 0), (False, 1)):
             meta = {"mode": "real API, repeats replayed"}
-            with installed("claude"), patch.object(state, "REAL", True), \
-                    patch.object(state, "AUTO", ""), patch.object(state, "REPLAY", replay), \
-                    patch.object(state, "ACTIVE_REQUESTS", active):
+            with (
+                installed("claude"),
+                patch.object(state, "REAL", True),
+                patch.object(state, "AUTO", ""),
+                patch.object(state, "REPLAY", replay),
+                patch.object(state, "ACTIVE_REQUESTS", active),
+            ):
                 self.assertTrue(cli.rotate_mode(meta))
                 self.assertTrue(state.REAL)
                 self.assertEqual(state.AUTO, "")
@@ -240,12 +252,14 @@ class ModeLabelTests(unittest.TestCase):
 
     def test_opencode_model_and_location_fallback(self):
         response = {"location": {"directory": str(Path.cwd())}, "data": {"modelID": "gpt-6.1"}}
-        with patch.object(agent.subprocess, "run", return_value=SimpleNamespace(
-                returncode=0, stdout=json.dumps(response))):
+        with patch.object(
+            agent.subprocess, "run", return_value=SimpleNamespace(returncode=0, stdout=json.dumps(response))
+        ):
             self.assertEqual(agent.mode_label("opencode"), "OpenCode (gpt-6.1)")
         response["location"]["directory"] = "/some/other/project"
-        with patch.object(agent.subprocess, "run", return_value=SimpleNamespace(
-                returncode=0, stdout=json.dumps(response))):
+        with patch.object(
+            agent.subprocess, "run", return_value=SimpleNamespace(returncode=0, stdout=json.dumps(response))
+        ):
             self.assertEqual(agent.mode_label("opencode"), "OpenCode (default)")
 
 
@@ -286,16 +300,16 @@ class FooterLayoutTests(unittest.TestCase):
 
     def test_toast_temporarily_replaces_status(self):
         win = FakeWindow(24, 120)
-        dashboard._footer(win, COLORS, [("q", "Quit")], "Press x again to delete.", 0,
-                          status=dashboard._status(COLORS, IDLE, META))
+        dashboard._footer(
+            win, COLORS, [("q", "Quit")], "Press x again to delete.", 0, status=dashboard._status(COLORS, IDLE, META)
+        )
         footer = win.row(23)
         self.assertIn("Press x again", footer)
         self.assertNotIn("● :8787", footer)
 
     def test_offline_replay_has_compact_mode(self):
         meta = {**META, "mode": "offline replay"}
-        self.assertEqual("".join(text for text, _ in dashboard._status(COLORS, IDLE, meta)),
-                         "● :8787  replay")
+        self.assertEqual("".join(text for text, _ in dashboard._status(COLORS, IDLE, meta)), "● :8787  replay")
 
 
 class EmptyStateTests(unittest.TestCase):
@@ -314,10 +328,8 @@ class EmptyStateTests(unittest.TestCase):
 
     def test_empty_analytics_and_cache(self):
         for render, expected in (
-            (lambda w: dashboard._analytics_page(w, SimpleNamespace(total=0), COLORS),
-             "Nothing to analyse yet"),
-            (lambda w: dashboard._cache_page(w, [], COLORS, {"cache": "/tmp/cache"}, 0),
-             "No saved answers yet"),
+            (lambda w: dashboard._analytics_page(w, SimpleNamespace(total=0), COLORS), "Nothing to analyse yet"),
+            (lambda w: dashboard._cache_page(w, [], COLORS, {"cache": "/tmp/cache"}, 0), "No saved answers yet"),
         ):
             win = FakeWindow(24, 100)
             render(win)
@@ -336,17 +348,26 @@ class EmptyStateTests(unittest.TestCase):
 class AnalyticsSpacingTests(unittest.TestCase):
     def test_spacing_adapts_to_terminal_height(self):
         model = dashboard.ModelStats("test-model", 1, 0, 1, 0, 1.0)
-        stats = dashboard.Analytics(total=1, fresh=1, hit_rate=0, saved=0, p50=1, p95=1, slowest=1,
-                                    per_model=[model], projects=[("test-project", 1)],
-                                    daily=[(1700000000, 0, 1)], first_at=1700000000)
+        stats = dashboard.Analytics(
+            total=1,
+            fresh=1,
+            hit_rate=0,
+            saved=0,
+            p50=1,
+            p95=1,
+            slowest=1,
+            per_model=[model],
+            projects=[("test-project", 1)],
+            daily=[(1700000000, 0, 1)],
+            first_at=1700000000,
+        )
         colors = {**COLORS, "border": 0, "name": 0, "err": 0}
         gaps = []
         for height in (29, 42):
             win = FakeWindow(height, 120)
             dashboard._analytics_page(win, stats, colors)
             rows = [win.row(y) for y in range(height)]
-            headings = ("Last 14 days", "Speed of fresh answers", "Replayed from the cache",
-                        "Failed calls", "Projects")
+            headings = ("Last 14 days", "Speed of fresh answers", "Replayed from the cache", "Failed calls", "Projects")
             indices = [next(i for i, row in enumerate(rows) if heading in row) for heading in headings]
             self.assertEqual(indices, sorted(indices))
             self.assertEqual(rows[-1], "")

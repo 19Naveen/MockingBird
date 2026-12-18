@@ -29,8 +29,7 @@ def _get_answer(api, path, req, rid, destination):
             metadata = data.get("meta", {})
             if not isinstance(metadata, dict):
                 raise ValueError("invalid fixture metadata")
-            for name, expected in (("api", api), ("backend", state.AUTO or "none"),
-                                   ("namespace", state.NAMESPACE)):
+            for name, expected in (("api", api), ("backend", state.AUTO or "none"), ("namespace", state.NAMESPACE)):
                 if name in metadata and metadata[name] != expected:
                     raise ValueError("fixture metadata mismatch")
             ans = dashboard.cached_answer(data)
@@ -44,16 +43,29 @@ def _get_answer(api, path, req, rid, destination):
     if state.REPLAY:
         return {"error": "offline replay cache miss", "status": 409}, "CACHE"
     if not state.AUTO:
-        return {"error": "no answering model configured (use --model/--provider, --auto, --replay or --real)",
-                "status": 500}, "FRESH"
+        return {
+            "error": "no answering model configured (use --model/--provider, --auto, --replay or --real)",
+            "status": 500,
+        }, "FRESH"
     ans = agent.run_auto(api, req, rid)
     if cf and ans is not None and "error" not in ans:  # never cache failures
         cf.parent.mkdir(parents=True, exist_ok=True)
         (cf.parent / ".gitignore").write_text("*\n")  # answers may echo test data: opt in to committing them
-        store.write(cf, {"meta": {"saved": time.time(), "model": str(req.get("model", "")), "api": api,
-                                  "project": state.PROJECT, "asked": store.asked_text(req),
-                                  "label": store.describe(ans), "backend": state.AUTO or "none",
-                                  "namespace": state.NAMESPACE,
-                                  **({"replay_scope": state.REPLAY_SCOPE} if state.REPLAY_SCOPE else {})},
-                         "answer": ans})
+        store.write(
+            cf,
+            {
+                "meta": {
+                    "saved": time.time(),
+                    "model": str(req.get("model", "")),
+                    "api": api,
+                    "project": state.PROJECT,
+                    "asked": store.asked_text(req),
+                    "label": store.describe(ans),
+                    "backend": state.AUTO or "none",
+                    "namespace": state.NAMESPACE,
+                    **({"replay_scope": state.REPLAY_SCOPE} if state.REPLAY_SCOPE else {}),
+                },
+                "answer": ans,
+            },
+        )
     return ans, "FRESH"

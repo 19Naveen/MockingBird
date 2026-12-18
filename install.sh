@@ -50,7 +50,7 @@ src/mockingbird/api/__init__.py src/mockingbird/api/responses.py src/mockingbird
 src/mockingbird/api/providers/__init__.py src/mockingbird/api/providers/bedrock.py
 src/mockingbird/api/providers/google.py src/mockingbird/media/__init__.py
 src/mockingbird/media/attachments.py src/mockingbird/ui/__init__.py
-src/mockingbird/ui/dashboard.py mockingbird_hook.py uninstall.sh LICENSE"
+src/mockingbird/ui/dashboard.py hook/mockingbird_hook.py uninstall.sh LICENSE"
 
 # The standard GitHub installer and updater use one archive; custom mirrors still
 # serve raw files. Keep the archive on the same branch or tag as the installer.
