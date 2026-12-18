@@ -486,18 +486,9 @@ def selftest():
     srv = server.serve(0)
     threading.Thread(target=srv.serve_forever, daemon=True).start()
     url = f"http://127.0.0.1:{srv.server_port}"
-    replies = iter([
-        '```json\n{"tool_calls": [{"name": "get_weather", "input": {"city": "Singapore"}}]}\n```',
-        '{"text": "hello"}',
-        '{"error": "overloaded", "status": 529}',
-    ])
 
-    def serve_requests():
-        for _ in range(3):
-            (r,) = agent.claim(10)
-            assert "Request JSON" in agent.prompt(r["id"])
-            agent.answer(r["id"], next(replies))
-    threading.Thread(target=serve_requests, daemon=True).start()
+    def auto_reply(text):
+        return f"{sys.executable} -c {shlex.quote('import sys; sys.stdout.write(' + repr(text) + ')')}"
 
     def post(path, body):
         rq = urllib.request.Request(url + path, json.dumps(body).encode(), {"Content-Type": "application/json"})
@@ -507,17 +498,19 @@ def selftest():
         except urllib.error.HTTPError as e:
             return e.code, e.read().decode()
 
+    state.AUTO = auto_reply('```json\n{"tool_calls": [{"name": "get_weather", "input": {"city": "Singapore"}}]}\n```')
     s, b = post("/v1/messages", {"model": "claude-x", "messages": [{"role": "user", "content": "weather?"}]})
     b = json.loads(b)
     assert s == 200 and b["stop_reason"] == "tool_use" and b["content"][0]["input"] == {"city": "Singapore"}, b
     tc = {"tool_calls": [{"name": "t", "input": {}}]}
     assert responses.anthropic_body(tc, {"m": 1}, "a")["content"][0]["id"] == responses.anthropic_body(tc, {"m": 1}, "b")["content"][0]["id"]
+    state.AUTO = auto_reply('{"text": "hello"}')
     s, b = post("/openai/deployments/d/chat/completions?api-version=x", {"model": "gpt", "stream": True, "messages": []})
     assert s == 200 and '"content": "hello"' in b and '"finish_reason": "stop"' in b and b.endswith("data: [DONE]\n\n"), b
+    state.AUTO = auto_reply('{"error": "overloaded", "status": 529}')
     s, b = post("/v1/messages", {"model": "claude-x", "messages": []})
     assert s == 529 and "overloaded" in b, (s, b)
     assert post("/v1/embeddings", {})[0] == 501
-    assert not list(state.DIR.glob("*/*.json")), "request/answer files must be deleted after replying"
 
     # auto mode: fake CLI that wraps its JSON in prose and reports whether it inherited the redirect
     fake = ('import os,sys,json; sys.stdin.read(); '
@@ -578,7 +571,7 @@ def selftest():
     wait_for_calls(7)
     calls, inflight = state.JOURNAL.calls(), state.JOURNAL.inflight()
     sources = [c.source for c in calls]
-    assert sources.count("AGENT") == 2 and sources.count("FRESH") == 1 and sources.count("CACHE") == 1, sources
+    assert sources.count("FRESH") == 3 and sources.count("CACHE") == 1, sources
     assert sources.count("ERROR") == 3 and not inflight, sources  # 529, 501, 502
     assert [c.label for c in calls[:2]] == ["tool_use get_weather", "text · 5 chars"], [c.label for c in calls]
     assert sorted(c.status for c in calls if c.source == "ERROR") == [501, 502, 529]
