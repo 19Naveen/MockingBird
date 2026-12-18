@@ -418,7 +418,7 @@ bash -n install.sh uninstall.sh
 
 Named regression tests cover hook opt-in and upgrade, parsing and validation, native Bedrock/Foundry/Gemini adapters, cache isolation, offline replay, faults and timeouts, runner cleanup, concurrent cache misses in both modes, redaction, atomic private files, release-pinned updates, and the legacy self-check. GitHub Actions runs them on Python 3.9–3.14 without model access. Installation only checks startup; it does not run listener tests on the user's machine.
 
-The release workflow runs only on a version-tag push, after the full test matrix succeeds. Ordinary commits run tests and never create releases. See [CHANGELOG.md](CHANGELOG.md).
+The release workflow runs only on a version-tag push, after the full test matrix succeeds. Ordinary commits run tests and never create releases. See [CHANGELOG.md](docs/CHANGELOG.md).
 
 To repeat the live checks (requires each selected CLI's login/provider setup and consumes plan usage):
 

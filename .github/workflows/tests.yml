@@ -64,4 +64,4 @@ jobs:
       - name: Publish tested version
         env:
           GH_TOKEN: ${{ github.token }}
-        run: gh release create "$GITHUB_REF_NAME" --verify-tag --title "mockingbird $GITHUB_REF_NAME" --notes-file CHANGELOG.md
+        run: gh release create "$GITHUB_REF_NAME" --verify-tag --title "mockingbird $GITHUB_REF_NAME" --notes-file docs/CHANGELOG.md
