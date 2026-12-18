@@ -772,6 +772,10 @@ with patch.object(hook, "bridge_port", return_value=None):
         folder.mkdir()
         (folder / ".mockingbird.json").write_text('{"auto_route": "azure-openai"}')
         active = folder / ".llm-bridge" / "active.json"
+        (folder / ".llm-bridge" / "queue").mkdir(parents=True)
+        (folder / ".llm-bridge" / "claimed").mkdir()
+        (folder / ".llm-bridge" / "answers").mkdir()
+        (folder / ".llm-bridge" / ".gitignore").write_text("*\n")
         seen = []
 
         class StubServer:
@@ -797,6 +801,23 @@ with patch.object(hook, "bridge_port", return_value=None):
         self.assertEqual(seen, [True])
         self.assertFalse((folder / ".llm-bridge").exists())
         self.assertTrue((folder / ".mockingbird.json").exists())
+
+    def test_cleanup_removes_only_known_legacy_bridge_contents(self):
+        known = self.root / "known"
+        (known / "queue").mkdir(parents=True)
+        (known / "claimed").mkdir()
+        (known / "answers").mkdir()
+        (known / ".gitignore").write_text("*\n")
+        cli.remove_bridge_dir(known)
+        self.assertFalse(known.exists())
+
+        foreign = self.root / "foreign"
+        foreign.mkdir()
+        (foreign / ".gitignore").write_text("*\n")
+        (foreign / "notes.txt").write_text("keep me")
+        cli.remove_bridge_dir(foreign)
+        self.assertEqual((foreign / ".gitignore").read_text(), "*\n")
+        self.assertEqual((foreign / "notes.txt").read_text(), "keep me")
 
     def test_project_only_forwards_to_configured_azure_host(self):
         with patch.object(state, "PROJECT_SESSION", "project"), \

@@ -755,6 +755,32 @@ def rotate_mode(meta):
         return f"Mode: {label}"
 
 
+def remove_bridge_dir(folder):
+    """Remove a project's .llm-bridge folder when only mockingbird's own leftovers remain."""
+    for name in ("queue", "claimed", "answers"):  # empty folders left by older versions
+        try:
+            (folder / name).rmdir()
+        except OSError:
+            pass
+    try:
+        entries = set(os.listdir(folder))
+    except OSError:
+        return
+    if entries == {".gitignore"}:
+        try:
+            if (folder / ".gitignore").read_text() not in ("*\n", "*"):
+                return  # someone wrote their own ignore rules: leave the folder alone
+            (folder / ".gitignore").unlink()
+        except OSError:
+            return
+    elif entries:
+        return
+    try:
+        folder.rmdir()
+    except OSError:
+        pass
+
+
 def project_bridge():
     """A cooperating project can request direct discovery instead of the global Python hook."""
     if "BRIDGE_STATE" in os.environ:  # includes the private `run` subprocess
@@ -829,10 +855,7 @@ def main(argv=None):
                         active_file.unlink(missing_ok=True)
                 except (OSError, ValueError):
                     pass
-                try:
-                    active_file.parent.rmdir()
-                except OSError:
-                    pass
+                remove_bridge_dir(active_file.parent)
             else:
                 active_file.unlink(missing_ok=True)
             state.QUIET = False
