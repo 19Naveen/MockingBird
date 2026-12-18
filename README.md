@@ -67,7 +67,7 @@ The curl command gets the installer and one archive from `main`, so it follows r
 
 ### Automatic connection for a cooperating project
 
-From the root of a project that declares `{"auto_route":"azure-openai"}` in `.mockingbird.json`, run `mockingbird` (or `mockingbird serve`). The bridge advertises its local port and session in `.llm-bridge/active.json` for the app's own Azure client to discover. The app must implement this single integration; merely starting the bridge cannot reroute an unchanged app. No Python hook, environment flag, or global registration is used.
+From the root of a project that declares `{"auto_route":"azure-openai"}` in `.mockingbird.json`, run `mockingbird` (or `mockingbird serve`). The bridge advertises its local port and session in `.llm-bridge/active.json` for the app's own Azure client to discover. On exit, it removes the registration and the empty `.llm-bridge` folder. The app must implement this single integration; merely starting the bridge cannot reroute an unchanged app. No Python hook, environment flag, or global registration is used.
 
 The dashboard starts in Real API mode and forwards to the Azure OpenAI/Foundry host named by the app. Press `p` to switch to an installed stand-in, or pass `--model` to start with a specific one. Cache and Analytics work as usual. Use synthetic inputs for stand-ins, and add `--redact` if you do not want prompts and answers cached.
 
@@ -119,7 +119,7 @@ The hook does not patch `httpx` or `httpx2` unless the process starts with `MOCK
 | Command | What it does |
 |---|---|
 | `run [serve options] [--hook-only] -- COMMAND` | Runs a command against its own temporary bridge, then cleans up. Use `--hook-only` for Python apps that require HTTPS provider URLs |
-| `serve` | Starts the server and dashboard. An integrated Azure project defaults to Real API; elsewhere it uses the saved coding agent, or agent mode if none is installed |
+| `serve` | Starts the server and dashboard. An integrated Azure project defaults to Real API; elsewhere it uses the saved coding agent. With none installed it exits with a clear message unless you pass `--model`/`--provider`, `--auto CMD`, `--replay` or `--real` |
 | `serve --real` | Uses the real API with your own keys, and replays any call it has seen before ([below](#real-api-with-repeats-replayed)) |
 | `serve --model opus[max]` | Picks the model and effort, such as `sonnet[high]` or `haiku` |
 | `serve --provider opencode --model 'opus[low]'` | Picks the CLI and model together (also `--provider claude` / `--provider codex`); `[effort]` is ignored for opencode, and a bare opencode name such as `opus` resolves against `opencode models` |
@@ -127,7 +127,7 @@ The hook does not patch `httpx` or `httpx2` unless the process starts with `MOCK
 | `serve --redact` | Disables disk cache reads/writes and hides model, project and error details in new history and logs |
 | `serve --replay --model codex` | Replays recorded Codex answers offline; a miss returns HTTP 409 |
 | `serve --faults faults.json` | Applies an explicit sequence of errors, delays or malformed responses |
-| `serve --agent` | Lets a coding agent's subagents answer instead (see [SKILL.md](SKILL.md)) |
+| `serve --auto '<CMD>'` | Answers each fresh request by running your command (prompt on stdin, JSON reply on stdout); works without an installed coding agent |
 | `stats` | Prints the analytics for every call so far |
 | `cache` | Lists the saved answers |
 | `agent` | Shows which installed coding agent answers requests with no `--model`. `agent claude`, `agent codex`, or `agent opencode` saves a different one; `agent clear` forgets the choice |
@@ -148,7 +148,9 @@ mockingbird answers through a CLI you already have configured, using its own log
 | Claude Code (a Claude plan) | `claude -p` | Sonnet at medium effort |
 | Codex (a ChatGPT plan) | `codex exec` | The default model in your Codex config |
 | opencode | `opencode run` | The default model in your opencode config, from any provider you set up there |
-| None of these | agent mode | A coding agent's subagents answer instead (see [SKILL.md](SKILL.md)) |
+| None of these | No stand-in model | Plain `serve` exits with a message; use `--auto CMD`, `--replay` or `--real` |
+
+With none of these installed, plain `serve` exits with `no coding agent found (claude, codex or opencode): install one, pass --model or --provider, or use --auto CMD; --replay and --real need no model`. `--auto CMD` runs any command instead (prompt on stdin, JSON reply on stdout); `--replay` and `--real` work without an installed coding agent.
 
 To choose, pass `--model`: `sonnet[high]`, `opus[max]`, `haiku`, `codex`, `gpt-5[low]`, `opencode`, or `opencode/<provider>/<model>`. Or name the CLI explicitly with `--provider`, e.g. `mockingbird serve --provider opencode --model 'opus[low]'` (also `--provider claude --model 'opus[max]'` or `--provider codex --model 'gpt-5[low]'`); `--provider` alone uses that CLI's default. For opencode a bare name such as `opus` resolves against `opencode models` (a unique `provider/model` whose final segment matches, or matches `claude-<name>`), the full `provider/model` form is also accepted, and the `[effort]` bracket is ignored for opencode. Legacy `--model` specs keep working.
 
@@ -255,7 +257,7 @@ Stand-in requests can include real image/document content, not just text descrip
 | Gemini `inlineData` | Base64 data with a `mimeType`, in camelCase or Vertex snake_case form |
 | Bedrock content blocks | Inline `image` or `document` with `source.bytes` or `source.text` |
 
-Text files are decoded into the stand-in prompt. Image files are passed through Codex's image flag, opencode's file attachments, or Claude's structured image input. In agent mode, numbered temporary image paths are exposed for the answering agent to inspect. The selected model must support image input; a text-only model is insufficient even if the application requested a vision model.
+Text files are decoded into the stand-in prompt. Image files are passed through Codex's image flag, opencode's file attachments, or Claude's structured image input. The selected model must support image input; a text-only model is insufficient even if the application requested a vision model.
 
 PDFs are rendered into page images so scanned pages and diagrams are visible too. Install **Poppler** (`poppler` on Arch/macOS, `poppler-utils` on Debian/Ubuntu) for `pdfinfo` and `pdftoppm`. Rendering fits pages to 1568 pixels; tiny text may lose detail. Missing Poppler returns a clear 501 response. No Python packages are needed at runtime. See [Claude's image input](https://code.claude.com/docs/en/agent-sdk/streaming-vs-single-mode) and [opencode's attachment requirements](https://opencode.ai/docs/attachments).
 
@@ -350,11 +352,11 @@ The agent starts the server, routes your app to it, runs the tests, reports the 
 
 - **Saved answers** live in `~/.local/state/mockingbird/cache/`, one cache for all projects. Delete one on the Cache tab, or all of them with `mockingbird cache --purge`. `BRIDGE_CACHE=off` turns the cache off. `BRIDGE_CACHE=./fixtures` keeps a separate cache in that folder, for example to commit for CI.
 - **Call history** lives in `~/.local/state/mockingbird/calls.db`. It powers the dashboard and keeps only metadata: time, model, outcome, duration, project, and tool names. It never stores prompts or answers.
-- Cache filenames are SHA-256 hashes of the request and backend identity, excluding `stream` in stand-in mode. They do not contain the request JSON. Each cache entry does contain the first 500 characters of the last user message and the **full answer in plaintext**. Newly written cache/queue files use owner-only permissions (`0600`).
+- Cache filenames are SHA-256 hashes of the request and backend identity, excluding `stream` in stand-in mode. They do not contain the request JSON. Each cache entry does contain the first 500 characters of the last user message and the **full answer in plaintext**. Newly written cache and state files use owner-only permissions (`0600`).
 - Concurrent identical successful requests within one server share one generation, including with `BRIDGE_PARALLEL`. Real mode also coalesces successful misses; streamed and plain real responses use separate entries. Separate server processes do not share locks: give them separate `BRIDGE_CACHE` directories. Failed requests are not cached or coalesced into future successes.
 - Replay preserves saved answer content and tool IDs. Response envelope IDs and timestamps can differ. Purging or disabling the cache, changing the request, or using a different empty cache generates a fresh answer. Use deterministic test inputs instead of timestamps or random IDs when repeatability matters.
 
-For data you do not want cached, use `mockingbird serve --redact` (or `BRIDGE_REDACT=1`). It bypasses existing cache entries, saves no new prompts or answers in the cache, and hides model, project, tool names and error details in new journal records and bridge logs. Every call is fresh. It does **not** erase older cache/history, anonymize data sent to the CLI/provider, or control the application's own logging. Agent mode temporarily queues full requests on disk; opencode temporarily uses a prompt file. Use synthetic data even with redaction.
+For data you do not want cached, use `mockingbird serve --redact` (or `BRIDGE_REDACT=1`). It bypasses existing cache entries, saves no new prompts or answers in the cache, and hides model, project, tool names and error details in new journal records and bridge logs. Every call is fresh. It does **not** erase older cache/history, anonymize data sent to the CLI/provider, or control the application's own logging. Temporary prompt and media files may hold full requests on disk; opencode uses a temporary prompt file. Use synthetic data even with redaction.
 
 ## Speed
 
@@ -372,7 +374,7 @@ Measured on 14/11/2026: a demo app using the official `anthropic` and `openai` S
 | Answers come from a stand-in model | Fresh answers vary and only imitate your real model. Test your app's flow and parsing, not answer quality |
 | Unsupported endpoints | `count_tokens`, embeddings, Gemini built-in tools, Bedrock managed prompts/S3 references, and provider file-upload endpoints get a clear 501 error. The OpenAI/Azure Responses API supports stateless text and inline image/file messages with JSON output in stand-in mode; streaming, tools, conversation state and remote or uploaded files return 501. Real mode forwards Responses requests unchanged. Native Bedrock and Gemini routes are not forwarded by `--real` |
 | Unusual requests | Inline images and text/PDF files are supported as described above; long contexts can still overflow the selected model |
-| Usage and cost | Stand-in usage describes the answering CLI, including the bridge's prompt, **not the requested production model**. CLI cost estimates are not necessarily amounts billed. Cache replay repeats recorded usage and estimates even though it makes no new model call; do not sum them as actual spend. Older fixtures, agent mode and custom commands may report zero usage. For real provider usage, use `--real` (supported Anthropic/OpenAI-compatible routes only); replay still repeats the original usage. |
+| Usage and cost | Stand-in usage describes the answering CLI, including the bridge's prompt, **not the requested production model**. CLI cost estimates are not necessarily amounts billed. Cache replay repeats recorded usage and estimates even though it makes no new model call; do not sum them as actual spend. Older fixtures and custom commands may report zero usage. For real provider usage, use `--real` (supported Anthropic/OpenAI-compatible routes only); replay still repeats the original usage. |
 | Exact SDK/provider fidelity | Stand-in mode emits text/tool arguments in coarse chunks and does not generate native thinking blocks. `raw` answers can supply full response bodies, but streaming still uses the bridge's event builder. `--real` preserves upstream body/usage/SSE bytes, buffering the response before delivery; it does not preserve chunk timing or all HTTP headers |
 | Calls that change every run | Requests containing timestamps or random ids never match a saved answer, so they're always asked fresh |
 | Apps not started from a terminal | Set SDK base URLs in the test process, or install a hook in that Python environment and start the process with `MOCKINGBIRD_ENABLED=1` |
@@ -396,8 +398,8 @@ The optional `cost_usd` field is a non-standard CLI-reported estimate, not a pro
 | `src/mockingbird/core/state.py` | Runtime settings shared by every module |
 | `src/mockingbird/core/store.py` | Cache keys, atomic JSON files and text helpers |
 | `src/mockingbird/core/log.py` | Terminal log lines |
-| `src/mockingbird/core/agent.py` | Model specs, prompt rendering, queue/claim and subprocess runs |
-| `src/mockingbird/core/answers.py` | Cache lookup and the auto/agent answer choice |
+| `src/mockingbird/core/agent.py` | Model specs, prompt rendering and auto CLI subprocess runs |
+| `src/mockingbird/core/answers.py` | Cache lookup and fresh auto answers |
 | `src/mockingbird/api/server.py` | HTTP shim, provider routing, real-upstream forwarding |
 | `src/mockingbird/api/responses.py` | Anthropic and OpenAI response bodies and SSE |
 | `src/mockingbird/api/providers/` | Bedrock Converse and Gemini adapters |
