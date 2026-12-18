@@ -29,10 +29,11 @@ class AgentChoiceTests(unittest.TestCase):
         self.pref.stop()
         self.tmp.cleanup()
 
-    def test_no_agent_installed_means_agent_mode(self):
+    def test_no_agent_installed_returns_none(self):
         with installed():
             self.assertIsNone(agent.default_spec())
             self.assertIn("No coding agent found", agent.describe_default())
+            self.assertIn("--auto", agent.describe_default())
 
     def test_one_installed_is_used(self):
         with installed("codex"):
@@ -90,6 +91,28 @@ class AgentChoiceTests(unittest.TestCase):
             with contextlib.redirect_stdout(io.StringIO()):
                 cli.agent_command(["claude"])
         self.assertEqual(agent.saved_agent(), "claude")
+
+    def test_configure_without_agent_or_auto_exits_with_guidance(self):
+        with patch.object(agent, "default_spec", return_value=None), \
+                patch.multiple(state, REAL=False, REPLAY=False, AUTO=""):
+            with self.assertRaises(SystemExit) as error:
+                cli.configure([])
+        message = str(error.exception)
+        self.assertIn("--auto", message)
+        self.assertIn("--replay", message)
+
+    def test_configure_replay_and_real_need_no_installed_agent(self):
+        cache = Path(self.tmp.name) / "cache"
+        with patch.object(agent, "default_spec", return_value=None):
+            with patch.multiple(state, REAL=False, REPLAY=False, AUTO="", CACHE=cache,
+                                REDACT=False, REPLAY_SCOPE=""):
+                self.assertEqual(cli.configure(["--replay"]), (None, False))
+                self.assertTrue(state.REPLAY)
+            with patch.multiple(state, REAL=False, REPLAY=False, AUTO="", CACHE=cache,
+                                REDACT=False, REPLAY_SCOPE=""):
+                self.assertEqual(cli.configure(["--real"]), (None, False))
+                self.assertTrue(state.REAL)
+                self.assertEqual(state.AUTO, "")
 
 
 def fake_opencode_models(models):
@@ -164,9 +187,8 @@ class ProviderSpecTests(unittest.TestCase):
             self.assertEqual(spec, "sonnet")
             self.assertEqual(state.AUTO, agent.auto_cmd("sonnet"))
 
-    def test_configure_provider_rejects_auto_agent_and_real(self):
+    def test_configure_provider_rejects_auto_and_real(self):
         for args in (["--provider", "claude", "--auto", "custom"],
-                     ["--provider", "claude", "--agent"],
                      ["--provider", "claude", "--real"]):
             with self.subTest(args=args), patch.multiple(state, REAL=False, AUTO=""):
                 with self.assertRaises(SystemExit):

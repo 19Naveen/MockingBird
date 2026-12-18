@@ -39,7 +39,8 @@ class BridgeTests(unittest.TestCase):
         self.addCleanup(self.tmp.cleanup)
         self.root = Path(self.tmp.name)
         settings = dict(DIR=self.root, CACHE=self.root / "cache", AUTO="fake", REAL=False,
-                        REDACT=False, REPLAY=False, REPLAY_SCOPE="", NAMESPACE="", FAULTS=[], QUIET=True, JOURNAL=None)
+                        REDACT=False, REPLAY=False, REPLAY_SCOPE="", NAMESPACE="", FAULTS=[], QUIET=True, JOURNAL=None,
+                        PROJECT_SESSION="")
         self.settings = patch.multiple(state, **settings)
         self.settings.start()
         self.addCleanup(self.settings.stop)
@@ -621,8 +622,7 @@ srv.server_close()
         with patch.object(agent, "run_auto", return_value={"text": "saved"}):
             answers.get_answer("anthropic", "/v1/messages", self.req, "record", None)
         state.REPLAY = True
-        with patch.object(agent, "run_auto", side_effect=AssertionError("must be offline")), patch.object(
-                agent, "wait_for_agent", side_effect=AssertionError("must be offline")):
+        with patch.object(agent, "run_auto", side_effect=AssertionError("must be offline")):
             self.assertEqual(answers.get_answer("anthropic", "/v1/messages", self.req, "hit", None), ({"text": "saved"}, "CACHE"))
             miss, _ = answers.get_answer("anthropic", "/v1/messages", {**self.req, "max_tokens": 9}, "miss", None)
         self.assertEqual(miss["status"], 409)
@@ -690,7 +690,7 @@ srv.server_close()
         code = ('import os,json,sys; print(json.dumps({k:os.environ[k] for k in '
                 '["OPENAI_BASE_URL","MOCKINGBIRD_STATE","PYTHONPATH","OPENAI_API_KEY"]})); sys.exit(7)')
         state_before = state.STATE.read_bytes() if state.STATE.exists() else None
-        result = self.runner(code, "--agent")
+        result = self.runner(code, "--auto", "true")
         self.assertEqual(result.returncode, 7, result.stderr)
         env = json.loads(result.stdout)
         self.assertEqual(env["OPENAI_API_KEY"], "bridge-dummy")
@@ -722,7 +722,7 @@ class Request:
 assert httpx.Client().send(Request()) == "127.0.0.1"
 assert asyncio.run(httpx.AsyncClient().send(Request())) == "127.0.0.1"
 '''
-        result = self.runner(code, "--agent")
+        result = self.runner(code, "--auto", "true")
         self.assertEqual(result.returncode, 0, result.stderr)
 
     def test_hook_only_keeps_https_endpoint_and_blocks_provider_fallback(self):
@@ -748,7 +748,7 @@ with patch.object(hook, "bridge_port", return_value=None):
         raise AssertionError("provider fallback should be blocked")
 '''
         with patch.dict(os.environ, {"AZURE_OPENAI_ENDPOINT": "https://synthetic.openai.azure.com"}):
-            result = self.runner(code, "--agent", "--hook-only")
+            result = self.runner(code, "--auto", "true", "--hook-only")
         self.assertEqual(result.returncode, 0, result.stderr)
 
     def test_project_opt_in_is_scoped_and_private_runs_ignore_it(self):
@@ -767,6 +767,37 @@ with patch.object(hook, "bridge_port", return_value=None):
                                 capture_output=True, text=True, timeout=10)
         self.assertEqual(result.returncode, 0, result.stderr)
 
+    def test_project_serve_removes_empty_registration_folder_on_exit(self):
+        folder = self.root / "project"
+        folder.mkdir()
+        (folder / ".mockingbird.json").write_text('{"auto_route": "azure-openai"}')
+        active = folder / ".llm-bridge" / "active.json"
+        seen = []
+
+        class StubServer:
+            server_port = 8787
+
+            def serve_forever(self):
+                seen.append(active.exists())
+                raise KeyboardInterrupt
+
+            def shutdown(self):
+                pass
+
+        env = {k: v for k, v in os.environ.items() if k != "BRIDGE_STATE"}
+        previous = os.getcwd()
+        os.chdir(folder)
+        try:
+            with patch.dict(os.environ, env, clear=True), \
+                    patch.object(server, "serve", return_value=StubServer()), \
+                    patch.object(cli.log, "log"), patch.multiple(state, AUTO="", PROJECT_SESSION=""):
+                cli.main(["serve", "--plain"])
+        finally:
+            os.chdir(previous)
+        self.assertEqual(seen, [True])
+        self.assertFalse((folder / ".llm-bridge").exists())
+        self.assertTrue((folder / ".mockingbird.json").exists())
+
     def test_project_only_forwards_to_configured_azure_host(self):
         with patch.object(state, "PROJECT_SESSION", "project"), \
                 patch.dict(os.environ, BRIDGE_UPSTREAM_OPENAI="https://override.example"):
@@ -782,21 +813,20 @@ with patch.object(hook, "bridge_port", return_value=None):
             ([], True, None, ""),
             (["--model", "sonnet"], False, "sonnet", agent.auto_cmd("sonnet")),
             (["--auto", "custom"], False, None, "custom"),
-            (["--agent"], False, None, ""),
         ):
             with self.subTest(args=args), patch.multiple(state, REAL=False, AUTO="", CACHE=cache):
                 self.assertEqual(cli.configure(args, default_real=True), (spec, False))
                 self.assertEqual((state.REAL, state.AUTO, state.CACHE), (real, command, cache))
 
     def test_runner_command_and_missing_command(self):
-        result = self.runner('import sys; print("command ran")', "--agent")
+        result = self.runner('import sys; print("command ran")', "--auto", "true")
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertIn("command ran", result.stdout)
         with self.assertRaises(SystemExit):
             cli.run_command(["--"])
 
     def test_runner_passes_command_help_without_intercepting_it(self):
-        result = subprocess.run([sys.executable, str(BRIDGE), "run", "--agent", "--", sys.executable, "--help"],
+        result = subprocess.run([sys.executable, str(BRIDGE), "run", "--auto", "true", "--", sys.executable, "--help"],
                                 capture_output=True, text=True, timeout=20)
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertIn("PYTHONPATH", result.stdout)
@@ -815,7 +845,7 @@ if spec and spec.loader:
 ''')
         (custom / "sitecustomize.py").write_text('import os; os.environ["CUSTOM_STARTUP_RAN"] = "1"\n')
         with patch.dict(os.environ, PYTHONPATH=os.pathsep.join([str(legacy), str(custom)])):
-            result = self.runner('import os; assert os.environ.get("CUSTOM_STARTUP_RAN") == "1"', "--agent")
+            result = self.runner('import os; assert os.environ.get("CUSTOM_STARTUP_RAN") == "1"', "--auto", "true")
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertNotIn("RecursionError", result.stderr)
 
@@ -848,7 +878,7 @@ if spec and spec.loader:
         env["XDG_STATE_HOME"] = str(self.root / "state")
         ready = self.root / "ready"
         code = f'import os,time; from pathlib import Path; Path({str(ready)!r}).write_text(os.environ["MOCKINGBIRD_STATE"]); time.sleep(60)'
-        process = subprocess.Popen([sys.executable, str(BRIDGE), "run", "--agent", "--", sys.executable, "-c", code],
+        process = subprocess.Popen([sys.executable, str(BRIDGE), "run", "--auto", "true", "--", sys.executable, "-c", code],
                                    env=env, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
         try:
             deadline = time.monotonic() + 10

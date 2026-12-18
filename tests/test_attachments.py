@@ -1,5 +1,4 @@
 import base64
-import concurrent.futures
 import json
 from pathlib import Path
 import shutil
@@ -10,7 +9,7 @@ import unittest
 from unittest.mock import patch
 
 import _bootstrap  # noqa: F401  (puts src/ on sys.path before the package imports)
-from mockingbird.core import agent, answers, state, store
+from mockingbird.core import agent, answers, state
 from mockingbird.media import attachments
 from media_fixtures import red_png, text_pdf
 
@@ -168,20 +167,6 @@ class AttachmentTests(unittest.TestCase):
         state.REPLAY = True
         with patch.object(attachments, "prepare", side_effect=AssertionError("must use fixture")):
             self.assertEqual(answers.get_answer("anthropic", "/v1/messages", req, "replay", None), ({"text": "red"}, "CACHE"))
-
-    def test_agent_can_inspect_images_until_answer_then_media_is_removed(self):
-        store.dirs()
-        with concurrent.futures.ThreadPoolExecutor(1) as pool:
-            future = pool.submit(agent.wait_for_agent, "anthropic", "/v1/messages", self.request(self.image), "image-agent")
-            claimed = agent.claim(5)
-            self.assertEqual(len(claimed), 1)
-            queued = json.loads((state.DIR / "claimed" / "image-agent.json").read_text())
-            path = Path(queued["images"][0])
-            self.assertTrue(path.exists())
-            self.assertIn(str(path), agent.prompt("image-agent"))
-            agent.answer("image-agent", '{"text":"red"}')
-            self.assertEqual(future.result(timeout=5), {"text": "red"})
-            self.assertFalse(path.exists())
 
 
 if __name__ == "__main__":

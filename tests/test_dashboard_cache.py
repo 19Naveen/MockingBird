@@ -161,3 +161,9 @@ class DashboardCacheTests(unittest.TestCase):
                                          answered_by="Claude Code (Sonnet)"))
             self.assertEqual([(c.model, c.answered_by) for c in journal.calls()],
                              [("old", ""), ("new", "Claude Code (Sonnet)")])
+
+    def test_journal_reads_legacy_agent_source_as_fresh(self):
+        with tempfile.TemporaryDirectory() as folder:
+            journal = ui.Journal(Path(folder) / "calls.db")
+            journal.record(None, ui.Call(1, "old", "anthropic", "AGENT", 1, 200, "", "test"))
+            self.assertEqual([call.source for call in journal.calls()], ["FRESH"])
